@@ -117,7 +117,7 @@ class BatteryGauge(QWidget):
         painter.setPen(Qt.NoPen)
         painter.setBrush(ink)
         for y in (20, 42):
-            painter.drawRoundedRect(QRectF(body.right() - 2, y, 22, 8), 4, 4)
+            painter.drawRoundedRect(QRectF(body.right() + 2.5, y, 18, 8), 3, 3)
         painter.setPen(QPen(ink, 5))
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(body, 14, 14)
@@ -223,7 +223,7 @@ class ActivityTab(QWidget):
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["Time", "Event"])
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.table.setColumnWidth(0, 120)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -434,7 +434,7 @@ class MainWindow(QMainWindow):
         self._snap: dict | None = None
         self._told_about_tray = False
         self.setWindowTitle(APP_NAME)
-        self.resize(560, 560)
+        self.resize(560, 500)
 
         self.status = StatusTab(self.command)
         self.activity = ActivityTab()
