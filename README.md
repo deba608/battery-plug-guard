@@ -85,3 +85,7 @@ Remove it with `Unregister-ScheduledTask -TaskName BatteryPlugGuard`.
 - A plug firmware update can break local control. Check `battery-plug-guard.log`.
 
 This project is not affiliated with TP-Link or HP.
+
+## License
+
+[MIT](LICENSE)
