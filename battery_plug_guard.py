@@ -35,6 +35,7 @@ LOG_PATH = BASE / "battery-plug-guard.log"
 DEFAULTS = {
     "plug": {
         "host": "192.168.1.50",
+        "mac": "",
         "username": "you@example.com",
         "password": "your-tapo-account-password",
         "backend": "auto",
@@ -130,6 +131,11 @@ class PlugError(RuntimeError):
     pass
 
 
+def normalize_mac(value: str | None) -> str:
+    """Reduce a MAC address to bare upper-case hex so formats compare equal."""
+    return "".join(ch for ch in (value or "").upper() if ch in "0123456789ABCDEF")
+
+
 class PlugController:
     """Talks to the plug over the LAN. Tries python-kasa, then plugp100."""
 
@@ -139,6 +145,41 @@ class PlugController:
         self.dry_run = dry_run
         self._device = None
         self._lock = asyncio.Lock()
+
+    async def _find_by_mac(self) -> str | None:
+        """Return the current IP of the plug with the configured MAC, if it answers."""
+        wanted = normalize_mac(self.cfg.get("mac"))
+        if not wanted:
+            return None
+        from kasa import Discover
+
+        matches = []
+
+        def on_raw(reply: dict) -> None:
+            result = reply["discovery_response"].get("result") or {}
+            if normalize_mac(result.get("mac")) == wanted:
+                matches.append(reply["meta"]["ip"])
+
+        async def ignore(_error) -> None:
+            pass  # plugs that python-kasa cannot control still report their MAC
+
+        found = await Discover.discover(
+            discovery_timeout=3, on_discovered_raw=on_raw, on_unsupported=ignore
+        )
+        for device in found.values():
+            await device.disconnect()
+        return matches[0] if matches else None
+
+    async def _locate(self) -> None:
+        """Follow the plug if the router gave it a new IP. Keeps the old host on failure."""
+        try:
+            host = await self._find_by_mac()
+        except Exception as exc:  # noqa: BLE001 - the configured host may still work
+            self.log.warning("search by MAC failed: %r", exc)
+            return
+        if host and host != self.cfg["host"]:
+            self.log.info("plug found by MAC at %s (was %s)", host, self.cfg["host"])
+            self.cfg["host"] = host
 
     async def _connect_kasa(self):
         from kasa import Credentials, Discover
@@ -175,6 +216,7 @@ class PlugController:
         async with self._lock:
             if self._device is not None:
                 return self._device
+            await self._locate()
             backend = self.cfg.get("backend", "auto").lower()
             order = ["kasa", "plugp100"] if backend == "auto" else [backend]
             errors = []

@@ -1,6 +1,7 @@
 {
   "plug": {
     "host": "192.168.1.50",
+    "mac": "",
     "username": "you@example.com",
     "password": "your-tapo-account-password",
     "backend": "auto"

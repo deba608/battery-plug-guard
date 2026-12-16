@@ -1,16 +1,21 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="Battery Plug Guard logo" width="128">
+
 # Battery Plug Guard
 
-An automatic charge limit for Windows laptops that have no such option in the BIOS,
-using a TP-Link Tapo smart plug. It stops charging at 80% and starts again at 30%.
+**An 80% charge limit for Windows laptops that don't have one,<br>using a TP-Link Tapo smart plug.**
 
-- [The problem](#the-problem)
-- [The solution](#the-solution)
-- [What you need](#what-you-need)
-- [Setup guide](#setup-guide)
-- [Daily use](#daily-use)
-- [Settings](#settings)
-- [Troubleshooting](#troubleshooting)
-- [Limitations](#limitations)
+[![License: MIT](https://img.shields.io/badge/license-MIT-173B45)](LICENSE)
+![Windows 11](https://img.shields.io/badge/Windows-11-173B45)
+![Python 3](https://img.shields.io/badge/Python-3-173B45)
+![Tested with Tapo P110](https://img.shields.io/badge/tested_with-Tapo_P110-F5B82E)
+
+[Setup guide](#setup-guide) &nbsp;&nbsp; [Daily use](#daily-use) &nbsp;&nbsp; [Settings](#settings) &nbsp;&nbsp; [Troubleshooting](#troubleshooting) &nbsp;&nbsp; [Limitations](#limitations)
+
+</div>
+
+<img src="assets/cycle.svg" alt="The battery runs down to 30% with the plug off, charges to 80% with the plug on, and repeats." width="100%">
 
 ## The problem
 
@@ -41,6 +46,8 @@ battery level from Windows and the plug's state over the local network, then dec
 
 The wide gap between the two levels stops the plug from switching on and off rapidly.
 If the connection drops, the script logs the error and tries again on the next check.
+If the router gives the plug a new IP address, the script finds it again by its MAC
+address.
 
 It does not need Home Assistant or a server. This slows battery wear; it does not
 restore capacity the battery has already lost.
@@ -67,9 +74,8 @@ Other Tapo and Kasa plugs may work but have not been tested.
 
 1. Put the plug in the wall socket and the laptop charger in the plug.
 2. Add the plug in the Tapo app and choose a 2.4 GHz network.
-3. Open the plug's **Device Info** in the app and note its **IP address**.
-4. If you can, reserve that address for the plug in your router. Otherwise it may
-   change, and the script will no longer find the plug.
+3. Open the plug's **Device Info** in the app and note its **IP address** and
+   **MAC address**.
 
 ### 2. Install
 
@@ -86,11 +92,13 @@ Copy-Item config.example.json config.json
 Open `config.json` and set:
 
 - `host`: the plug's IP address
+- `mac`: the plug's MAC address, so the script can find the plug if its IP changes
 - `username`: your Tapo account email
 - `password`: your Tapo account password
 
-The password is stored as plain text on your laptop. Git ignores `config.json`; do not
-share it or commit it.
+> [!WARNING]
+> The password is stored as plain text on your laptop. Git ignores `config.json`; do
+> not share it or commit it.
 
 ### 4. Test the plug
 
@@ -154,6 +162,8 @@ These are in `config.json`. Restart the task after changing them.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `host` | none | The plug's IP address |
+| `mac` | empty | The plug's MAC address. Leave empty to use only `host` |
 | `off_at` | 80 | Turn the plug off at or above this battery level |
 | `on_at` | 30 | Turn the plug on at or below this battery level |
 | `interval_seconds` | 60 | Time between checks (minimum 15) |
@@ -168,7 +178,8 @@ These are in `config.json`. Restart the task after changing them.
 
 - Check that the laptop and the plug are on the same Wi-Fi network. Two routers can
   both use `192.168.1.x` addresses, so a similar IP does not prove it.
-- Compare the plug's current IP in the Tapo app with `host` in `config.json`.
+- Check that `mac` matches the plug's Device Info. If `mac` is empty, check that `host`
+  still matches the plug's current IP.
 - Check the Tapo email and password.
 
 **`unsupported encryption type TPAP`**
@@ -188,9 +199,11 @@ in the Tapo app.
 
 ## Limitations
 
-- **The plug only switches while the laptop is awake, logged in and on the same
-  network as the plug.** If the laptop sleeps, shuts down or changes Wi-Fi while the
-  plug is off, it will not charge until you turn the plug on in the Tapo app.
+> [!IMPORTANT]
+> The plug only switches while the laptop is awake, logged in and on the same network
+> as the plug. If the laptop sleeps, shuts down or changes Wi-Fi while the plug is
+> off, it will not charge until you turn the plug on in the Tapo app.
+
 - The laptop runs on battery between 80% and 30%. This uses charge cycles and can
   reduce gaming performance. Raise `on_at` for shallower cycles.
 - Keep `on_at` well above the Windows critical battery level.
