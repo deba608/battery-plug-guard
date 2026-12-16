@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import math
 import os
 import re
 import sys
+import threading
 import time
 import winreg
 from ctypes import wintypes
@@ -75,7 +77,27 @@ def is_configured(cfg: dict) -> bool:
     return cfg["plug"]["username"] not in EMAIL_PLACEHOLDERS and bool(cfg["plug"]["password"])
 
 
+def _whole(value, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _number(value, default: float) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def status_text(snap: dict) -> str:
+    if snap.get("config_error"):
+        return snap["config_error"]
     if snap["error"]:
         return snap["error"]
     if snap["mode"] == ge.PAUSED:
@@ -513,7 +535,9 @@ class StatusTab(QWidget):
         self.refresh.setEnabled(configured)
         self.gauge.show_state(snap)
         self.message.setText(status_text(snap) if configured else "Add your plug's details in Settings to start.")
-        if snap["error"]:
+        if snap.get("config_error"):
+            self.plug.setText("–")
+        elif snap["error"]:
             self.plug.setText("Not responding")
         else:
             self.plug.setText("On" if snap["plug_on"] else "Off")
@@ -533,10 +557,11 @@ class StatusTab(QWidget):
             allowed = percent < snap["off_at"]
             hint = (f"Charges to {snap['off_at']}% now." if allowed
                     else f"The battery is already at {snap['off_at']}% or more. Use Charge to 100% once.")
-        self.charge.setEnabled(configured and not snap["error"] and allowed)
+        broken = bool(snap["error"] or snap.get("config_error"))
+        self.charge.setEnabled(configured and not broken and allowed)
         self.charge.setToolTip(hint)
-        self.full.setEnabled(configured and snap["mode"] != ge.FULL)
-        self.pause.setEnabled(configured)
+        self.full.setEnabled(configured and not broken and snap["mode"] != ge.FULL)
+        self.pause.setEnabled(configured and not broken)
         self.pause.setText("Pause limit" if snap["mode"] == ge.AUTO else "Resume limit")
         self._refresh_age()
 
@@ -603,7 +628,8 @@ class PowerTab(QWidget):
         else:
             self.now.setText("–")
             self.caption.setText(
-                "Can't reach the plug, so there are no readings right now." if snap["error"]
+                "Fix the settings problem first to see power readings." if snap.get("config_error")
+                else "Can't reach the plug, so there are no readings right now." if snap["error"]
                 else "No power readings in test mode." if snap["dry_run"]
                 else "This plug doesn't report its power use.")
         for row, key in enumerate(("today_wh", "month_wh")):
@@ -802,6 +828,7 @@ class ActivityTab(QWidget):
 
 class SettingsTab(QWidget):
     saved = Signal()
+    test_result = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -860,7 +887,8 @@ class SettingsTab(QWidget):
         form.addRow("Tapo email", self.email)
         form.addRow("Tapo password", self.password)
         form.addRow("", show)
-        note = QLabel(f"Your password is stored as plain text on this laptop, in {core.CONFIG_PATH.name}.")
+        note = QLabel(f"Your password is encrypted for this Windows account before it is saved "
+                      f"in {core.CONFIG_PATH.name}.")
         note.setWordWrap(True)
         form.addRow("", note)
         form.addRow(self.dry_run)
@@ -870,10 +898,15 @@ class SettingsTab(QWidget):
 
         self.result = QLabel()
         self.result.setWordWrap(True)
+        self.test_result.connect(self.show_test_result)
         save = QPushButton("Save settings")
         save.clicked.connect(self.save)
+        self.test = QPushButton("Test connection")
+        self.test.setToolTip("Reads the plug's state using the details above, without switching it")
+        self.test.clicked.connect(self.test_connection)
         footer = QHBoxLayout()
         footer.addWidget(save)
+        footer.addWidget(self.test)
         footer.addWidget(self.result, 1)
 
         page = QWidget()
@@ -921,28 +954,34 @@ class SettingsTab(QWidget):
 
     def load(self) -> None:
         cfg = core.load_config(core.CONFIG_PATH)
-        self.off_at.setValue(int(cfg["battery"]["off_at"]))
-        self.on_at.setValue(int(cfg["battery"]["on_at"]))
-        protect = int(cfg["battery"]["protect_below"])
+        battery, plug = cfg["battery"], cfg["plug"]
+        self.off_at.setValue(_whole(battery["off_at"], 80))
+        self.on_at.setValue(_whole(battery["on_at"], 30))
+        protect = _whole(battery["protect_below"], 50)
         self.protect_on.setChecked(protect > 0)
         self.protect.setEnabled(protect > 0)
-        self.protect.setValue(protect or 50)
-        self.host.setText(cfg["plug"]["host"])
-        self.mac.setText(cfg["plug"]["mac"])
+        self.protect.setValue(protect if protect > 0 else 50)
+        self.host.setText(str(plug["host"]))
+        self.mac.setText(str(plug["mac"]))
         configured = is_configured(cfg)
-        self.email.setText(cfg["plug"]["username"] if configured else "")
-        self.password.setText(cfg["plug"]["password"] if configured else "")
+        self.email.setText(str(plug["username"]) if configured else "")
+        saved = str(plug["password"]) if configured else ""
+        try:
+            saved = core.unprotect_secret(saved)
+        except ValueError:
+            saved = ""
+            self.result.setText("Couldn't read the saved password. Enter it again and save.")
+        self.password.setText(saved)
         self.dry_run.setChecked(bool(cfg["dry_run"]))
         if core.IS_EXE:
             self.sign_in.setChecked(starts_at_sign_in())
         self.games.clear()
-        self.games.addItems([str(app) for app in cfg["gaming"]["apps"]])
+        apps = cfg["gaming"]["apps"]
+        self.games.addItems([str(app) for app in apps] if isinstance(apps, list) else [])
         self.rate.setPrefix(str(cfg["power"]["currency"]))
-        self.rate.setValue(float(cfg["power"]["rate"] or 0))
+        self.rate.setValue(_number(cfg["power"]["rate"], 0.0))
 
-    def problem(self) -> str | None:
-        if self.on_at.value() > self.off_at.value() - 5:
-            return "Start charging must be at least 5% below Stop charging."
+    def plug_problem(self) -> str | None:
         parts = self.host.text().strip().split(".")
         if len(parts) != 4 or not all(p.isdigit() and int(p) <= 255 for p in parts):
             return "Enter the plug's IP address, for example 192.168.1.50."
@@ -951,6 +990,36 @@ class SettingsTab(QWidget):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+", self.email.text().strip()) or not self.password.text():
             return "Enter your Tapo email and password."
         return None
+
+    def problem(self) -> str | None:
+        if self.on_at.value() > self.off_at.value() - 5:
+            return "Start charging must be at least 5% below Stop charging."
+        return self.plug_problem()
+
+    def test_connection(self) -> None:
+        problem = self.plug_problem()
+        if problem:
+            self.result.setText(problem)
+            return
+        cfg = core.load_config(core.CONFIG_PATH)
+        plug = {
+            **cfg["plug"],
+            "host": self.host.text().strip(),
+            "mac": self.mac.text().strip(),
+            "username": self.email.text().strip(),
+            "password": self.password.text(),
+        }
+        self.test.setEnabled(False)
+        self.test.setText("Testing…")
+        self.result.setText("Trying to reach the plug…")
+        logger = logging.getLogger("battery-plug-guard")
+        threading.Thread(target=lambda: self.test_result.emit(
+            ge.test_connection(plug, logger)), daemon=True).start()
+
+    def show_test_result(self, text: str) -> None:
+        self.test.setEnabled(True)
+        self.test.setText("Test connection")
+        self.result.setText(text)
 
     def save(self) -> None:
         problem = self.problem()
@@ -963,18 +1032,19 @@ class SettingsTab(QWidget):
             protect_below=self.protect.value() if self.protect_on.isChecked() else 0)
         cfg["plug"].update(
             host=self.host.text().strip(), mac=self.mac.text().strip(),
-            username=self.email.text().strip(), password=self.password.text())
+            username=self.email.text().strip())
         cfg["dry_run"] = self.dry_run.isChecked()
         cfg["gaming"]["apps"] = self._game_names()
         cfg["power"]["rate"] = round(self.rate.value(), 2)
         temporary = core.CONFIG_PATH.with_suffix(".json.tmp")
         try:
+            cfg["plug"]["password"] = core.protect_secret(self.password.text())
             temporary.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
             os.replace(temporary, core.CONFIG_PATH)
             if core.IS_EXE:
                 set_start_at_sign_in(self.sign_in.isChecked())
         except OSError as exc:
-            self.result.setText(f"Couldn't save the settings: {exc.strerror}.")
+            self.result.setText(f"Couldn't save the settings: {exc.strerror or exc}.")
             return
         self.result.setText("Settings saved.")
         QTimer.singleShot(5000, self.result.clear)
@@ -1096,8 +1166,13 @@ class MainWindow(QMainWindow):
         text = status_text(snap) if configured else "Add your plug's details in Settings."
         percent = "?" if snap["percent"] is None else snap["percent"]
         self.tray.setToolTip(f"Battery {percent}%. {text}"[:127])
-        self.summary.setText(f"Battery {percent}%, plug " + (
-            "not responding" if snap["error"] else "on" if snap["plug_on"] else "off"))
+        if snap.get("config_error"):
+            plug_state = "settings problem"
+        elif snap["error"]:
+            plug_state = "not responding"
+        else:
+            plug_state = "on" if snap["plug_on"] else "off"
+        self.summary.setText(f"Battery {percent}%, plug {plug_state}")
         self._sync_actions()
 
     def _sync_actions(self) -> None:
@@ -1220,7 +1295,13 @@ def main() -> int:
                                 "Stop the BatteryPlugGuard task, then open the app again.")
         return 0
 
-    cfg = core.load_config(core.CONFIG_PATH)
+    try:
+        cfg = core.load_config(core.CONFIG_PATH)
+    except (OSError, ValueError) as exc:
+        QMessageBox.critical(
+            None, APP_NAME,
+            f"Couldn't read {core.CONFIG_PATH.name}: {exc}\n\nFix or delete the file, then open the app again.")
+        return 1
     logger = core.setup_logging(cfg.get("log_level", "INFO"))
     bridge = Bridge()
     engine = ge.GuardEngine(bridge.snapshot.emit, bridge.event.emit, bridge.alert.emit, logger)

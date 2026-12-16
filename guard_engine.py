@@ -32,6 +32,7 @@ MAX_EVENTS = 1000
 GAME_CHECK_SECONDS = 10
 SETTLE_SECONDS = 6  # charger power and the plug's watt reading lag behind a switch
 GAME_GRACE_SECONDS = 120  # a restart or a crash should not toggle the plug
+ERROR_RETRY_SECONDS = 15  # pause after an unexpected error before checking again
 
 
 # ---------------------------------------------------------------- activity ---
@@ -49,9 +50,35 @@ def load_events(path: Path | None = None) -> list[dict]:
 
 def friendly_error(exc: BaseException) -> str:
     text = repr(exc).lower()
+    if "decrypt" in text or "dpapi" in text:
+        return "Couldn't read the saved Tapo password. Enter it again in Settings."
     if any(word in text for word in ("authentic", "credential", "invalid login", "unauthorized")):
         return "The plug rejected the login. Check the Tapo email and password in Settings."
     return "Can't reach the plug. Check that the laptop and the plug are on the same Wi-Fi."
+
+
+def test_connection(plug: dict, logger, controller_factory=core.PlugController,
+                    timeout: float = 35.0) -> str:
+    """Read the plug's state with the given details, without switching it."""
+    async def check() -> str:
+        controller = controller_factory(dict(plug), logger, False)
+        try:
+            on = await asyncio.wait_for(controller.state(), timeout=timeout)
+            energy = controller.energy()
+        finally:
+            await controller.reset()
+        if on is None:
+            return "The plug answered but didn't say whether it is on or off."
+        text = f"Connected. The plug is {'on' if on else 'off'}"
+        if energy and energy.get("watts") is not None:
+            text += f", using {energy['watts']:.0f} W"
+        return text + "."
+
+    try:
+        return asyncio.run(check())
+    except Exception as exc:  # noqa: BLE001 - show why the test failed
+        logger.error("connection test failed: %r", exc)
+        return friendly_error(exc)
 
 
 # ------------------------------------------------------------------ health ---
@@ -162,6 +189,8 @@ class GuardEngine:
         self.mode = self.state.get("mode", AUTO)
         if self.mode not in (AUTO, PAUSED, FULL):
             self.mode = AUTO
+        self._config_error: str | None = None
+        self._last_battery = {"percent": None, "ac": False, "charging": False}
         self._load_config()
 
         self.plug_on: bool | None = None
@@ -186,7 +215,22 @@ class GuardEngine:
         self._ready = threading.Event()
 
     def _load_config(self) -> None:
-        self.cfg = core.load_config(core.CONFIG_PATH)
+        previous = getattr(self, "cfg", None)
+        try:
+            cfg = core.load_config(core.CONFIG_PATH)
+        except (OSError, ValueError) as exc:
+            self._config_error = "Can't read config.json. Fix or delete it, then save your settings."
+            self.log.error("could not load config: %r", exc)
+            cfg = previous if previous is not None else json.loads(json.dumps(core.DEFAULTS))
+        else:
+            problem = core.validate_config(cfg)
+            if problem:
+                self._config_error = f"Settings problem: {problem}"
+                self.log.error("invalid config: %s", problem)
+                cfg = previous if previous is not None else json.loads(json.dumps(core.DEFAULTS))
+            else:
+                self._config_error = None
+        self.cfg = cfg
         self.dry_run = bool(self.cfg.get("dry_run", True))
         self.controller = self._factory(dict(self.cfg["plug"]), self.log, self.dry_run)
 
@@ -202,15 +246,35 @@ class GuardEngine:
         self._stopped = asyncio.Event()
         self._ready.set()
         while not self._stopped.is_set():
-            async with self._lock:
-                await self.tick()
-            await self._refresh_health()
-            await self._wait_for_next_check()
-        await self.controller.reset()
+            try:
+                async with self._lock:
+                    await self.tick()
+                await self._refresh_health()
+                await self._wait_for_next_check()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - never leave the app controlling nothing
+                self.log.exception("engine loop error: %r", exc)
+                self.error = "The background check stopped unexpectedly. See the log for details."
+                self._publish(self._last_battery)
+                try:
+                    await asyncio.wait_for(self._stopped.wait(), timeout=ERROR_RETRY_SECONDS)
+                except TimeoutError:
+                    pass
+        try:
+            await self.controller.reset()
+        except Exception as exc:  # noqa: BLE001 - shutting down anyway
+            self.log.debug("could not close the plug connection: %r", exc)
+
+    def _interval(self) -> int:
+        try:
+            return max(15, int(self.cfg["battery"]["interval_seconds"]))
+        except (KeyError, TypeError, ValueError):
+            return 60
 
     async def _wait_for_next_check(self) -> None:
         """Wait for the normal interval, but stop early when a game starts or ends."""
-        due = time.monotonic() + max(15, int(self.cfg["battery"]["interval_seconds"]))
+        due = time.monotonic() + self._interval()
         while not self._stopped.is_set() and (left := due - time.monotonic()) > 0:
             try:
                 await asyncio.wait_for(self._stopped.wait(), timeout=min(left, GAME_CHECK_SECONDS))
@@ -337,6 +401,15 @@ class GuardEngine:
     # ---- one check ----
     async def tick(self) -> None:
         battery = {"percent": None, "ac": False, "charging": False}
+        if self._config_error:
+            self.error = None
+            try:
+                battery = core.read_battery()
+            except Exception as exc:  # noqa: BLE001 - still report the settings problem
+                self.log.error("could not read battery: %r", exc)
+            self._last_battery = battery
+            self._publish(battery)
+            return
         try:
             if self._recheck_at is not None and time.monotonic() >= self._recheck_at:
                 self._recheck_at = None
@@ -359,6 +432,7 @@ class GuardEngine:
             )
         except Exception as exc:  # noqa: BLE001 - keep controlling after any failure
             await self._failed(exc)
+        self._last_battery = battery
         self._check_low_battery(battery)
         self._publish(battery)
 
@@ -468,6 +542,7 @@ class GuardEngine:
             "charging": battery["charging"],
             "plug_on": self.plug_on,
             "error": self.error,
+            "config_error": self._config_error,
             "mode": self.mode,
             "dry_run": self.dry_run,
             "on_at": int(self.cfg["battery"]["on_at"]),

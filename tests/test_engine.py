@@ -314,6 +314,70 @@ class EngineTest(unittest.TestCase):
             handle.write('{"time": "20')
         self.assertEqual(len(ge.load_events()), 1)
 
+    def test_bad_config_is_reported_not_treated_as_plug_outage(self):
+        self.write_config(battery={"off_at": 30, "on_at": 80})
+        self.engine = self.make()
+        self.at(85)
+        self.assertIn("above", self.snapshots[-1]["config_error"])
+        self.assertIsNone(self.snapshots[-1]["error"])
+        self.assertEqual(FakeController.switches, 0)
+        self.assertEqual(self.alerts, [])
+
+    def test_corrupt_config_is_reported(self):
+        core.CONFIG_PATH.write_text("{not json", encoding="utf-8")
+        self.engine = self.make()
+        self.at(85)
+        self.assertIn("config.json", self.snapshots[-1]["config_error"])
+        self.assertEqual(FakeController.switches, 0)
+
+    def test_saving_valid_settings_clears_the_config_error(self):
+        self.write_config(battery={"off_at": 30, "on_at": 80})
+        self.engine = self.make()
+        self.at(85)
+        self.assertTrue(self.snapshots[-1]["config_error"])
+        self.write_config()
+        self.do("reload")
+        self.assertIsNone(self.snapshots[-1]["config_error"])
+        self.at(85)
+        self.assertFalse(FakeController.on)
+
+    def test_engine_loop_survives_an_unexpected_error(self):
+        calls = []
+
+        async def flaky_tick():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            self.engine._stopped.set()
+
+        async def no_wait():
+            pass
+
+        self.engine.tick = flaky_tick
+        self.engine._refresh_health = no_wait
+        self.engine._wait_for_next_check = no_wait
+        original = ge.ERROR_RETRY_SECONDS
+        ge.ERROR_RETRY_SECONDS = 0.01
+        self.addCleanup(setattr, ge, "ERROR_RETRY_SECONDS", original)
+        asyncio.run(self.engine._main())
+        self.assertEqual(len(calls), 2)
+        self.assertIn("stopped unexpectedly", self.snapshots[-1]["error"])
+
+    def test_connection_test_reads_without_switching(self):
+        message = ge.test_connection({"host": "x"}, LOG, FakeController)
+        self.assertIn("plug is on", message)
+        self.assertIn("82 W", message)
+        self.assertEqual(FakeController.switches, 0)
+
+    def test_connection_test_reports_failures(self):
+        FakeController.broken = True
+        self.assertIn("Can't reach the plug", ge.test_connection({}, LOG, FakeController))
+
+    def test_friendly_errors(self):
+        self.assertIn("saved Tapo password", ge.friendly_error(
+            ValueError("could not decrypt the saved Tapo password")))
+        self.assertIn("rejected the login", ge.friendly_error(core.PlugError("invalid authentication")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import ctypes
 import json
 import logging
@@ -28,7 +29,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 IS_EXE = bool(getattr(sys, "frozen", False))
 BASE = Path(__file__).resolve().parent  # program files; a temporary folder in the .exe
@@ -116,6 +117,65 @@ def load_config(path: Path) -> dict:
     return deep_merge(DEFAULTS, json.loads(path.read_text(encoding="utf-8-sig")))
 
 
+def validate_config(cfg: dict) -> str | None:
+    """Return a short description of the first problem, or None if the config can be used."""
+    def whole(value) -> int | None:
+        if isinstance(value, bool):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    if not isinstance(cfg, dict):
+        return "config.json must contain a JSON object."
+    plug = cfg.get("plug")
+    if not isinstance(plug, dict) or not isinstance(plug.get("host"), str) or not plug["host"].strip():
+        return "Plug IP address (plug.host) is missing in config.json."
+    mac = plug.get("mac", "")
+    if not isinstance(mac, str) or (mac.strip() and len(normalize_mac(mac)) != 12):
+        return "The plug MAC address (plug.mac) needs 12 letters and numbers, or leave it empty."
+    battery = cfg.get("battery")
+    if not isinstance(battery, dict):
+        return "The battery section is missing in config.json."
+    limits = {}
+    for key, label in (("off_at", "Stop charging (battery.off_at)"),
+                       ("on_at", "Start charging (battery.on_at)")):
+        value = whole(battery.get(key))
+        if value is None or not 0 <= value <= 100:
+            return f"{label} must be a whole number from 0 to 100."
+        limits[key] = value
+    if limits["off_at"] <= limits["on_at"]:
+        return (f"Stop charging ({limits['off_at']}%) must be above start charging "
+                f"({limits['on_at']}%) in config.json.")
+    interval = whole(battery.get("interval_seconds", 60))
+    if interval is None or interval < 1:
+        return "Check interval (battery.interval_seconds) must be a whole number of seconds, 1 or more."
+    settle = whole(battery.get("settle_seconds", 20))
+    if settle is None or settle < 0:
+        return "battery.settle_seconds must be a whole number, 0 or more."
+    protect = whole(battery.get("protect_below", 0))
+    if protect is None or not 0 <= protect <= 100:
+        return "battery.protect_below must be a whole number from 0 to 100."
+    gaming = cfg.get("gaming", {})
+    apps = gaming.get("apps", []) if isinstance(gaming, dict) else None
+    if not isinstance(apps, list) or not all(isinstance(app, str) and app.strip() for app in apps):
+        return "gaming.apps must be a list of program names."
+    power = cfg.get("power", {})
+    if not isinstance(power, dict):
+        return "The power section in config.json must be an object."
+    rate = power.get("rate", 0)
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate < 0:
+        return "Electricity rate (power.rate) must be a number, 0 or more."
+    if not isinstance(power.get("currency", ""), str):
+        return "power.currency must be text, for example the currency symbol."
+    if not isinstance(cfg.get("dry_run", True), bool):
+        return "dry_run in config.json must be true or false, without quotes."
+    if not isinstance(cfg.get("log_level", "INFO"), str):
+        return "log_level in config.json must be text."
+    return None
+
+
 def load_state() -> dict:
     if STATE_PATH.exists():
         try:
@@ -126,7 +186,71 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temporary = STATE_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(temporary, STATE_PATH)
+
+
+# ------------------------------------------------------------------ secrets ---
+SECRET_PREFIX = "dpapi:"
+CRYPTPROTECT_UI_FORBIDDEN = 0x01
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Encrypt or decrypt bytes for the signed-in Windows user (DPAPI)."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows only (DPAPI)")
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    blob = ctypes.POINTER(_DATA_BLOB)
+    crypt32.CryptProtectData.argtypes = (
+        blob, wintypes.LPCWSTR, blob, wintypes.LPVOID, wintypes.LPVOID, wintypes.DWORD, blob)
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    crypt32.CryptUnprotectData.argtypes = (
+        blob, ctypes.POINTER(wintypes.LPWSTR), blob, wintypes.LPVOID, wintypes.LPVOID,
+        wintypes.DWORD, blob)
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = (wintypes.LPVOID,)
+    kernel32.LocalFree.restype = wintypes.LPVOID
+    source = ctypes.create_string_buffer(data, max(1, len(data)))
+    in_blob = _DATA_BLOB(len(data), ctypes.cast(source, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+    if protect:
+        ok = crypt32.CryptProtectData(ctypes.byref(in_blob), "Battery Plug Guard", None, None, None,
+                                      CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out_blob))
+    else:
+        ok = crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None,
+                                        CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out_blob))
+    if not ok:
+        raise OSError(ctypes.get_last_error(), "Windows could not protect the saved Tapo password")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, wintypes.LPVOID))
+
+
+def protect_secret(text: str) -> str:
+    """Encrypt a secret for this Windows user and mark it so it can be recognised."""
+    if not text:
+        return ""
+    sealed = _dpapi(text.encode("utf-8"), True)
+    return SECRET_PREFIX + base64.b64encode(sealed).decode("ascii")
+
+
+def unprotect_secret(value: str | None) -> str:
+    """Decrypt a saved secret. Plain text from older configs is returned unchanged."""
+    value = value or ""
+    if not value.startswith(SECRET_PREFIX):
+        return value
+    try:
+        sealed = base64.b64decode(value[len(SECRET_PREFIX):], validate=True)
+        return _dpapi(sealed, False).decode("utf-8")
+    except (OSError, ValueError) as exc:
+        raise ValueError("could not decrypt the saved Tapo password") from exc
 
 
 _instance_mutex = None
@@ -218,22 +342,22 @@ class PlugController:
             self.log.info("plug found by MAC at %s (was %s)", host, self.cfg["host"])
             self.cfg["host"] = host
 
-    async def _connect_kasa(self):
+    async def _connect_kasa(self, password: str):
         from kasa import Credentials, Discover
 
-        creds = Credentials(self.cfg["username"], self.cfg["password"])
+        creds = Credentials(self.cfg["username"], password)
         try:
             device = await Discover.discover_single(self.cfg["host"], credentials=creds)
         except TypeError:  # older python-kasa signature
             device = await Discover.discover_single(
                 self.cfg["host"],
                 username=self.cfg["username"],
-                password=self.cfg["password"],
+                password=password,
             )
         await device.update()
         return device
 
-    async def _connect_plugp100(self):
+    async def _connect_plugp100(self, password: str):
         try:  # plugp100 >= 6
             from plugp100.common.credentials import AuthCredential
             from plugp100.devices.factory import DeviceConnectConfiguration, connect
@@ -243,7 +367,7 @@ class PlugController:
 
         config = DeviceConnectConfiguration(
             host=self.cfg["host"],
-            credentials=AuthCredential(self.cfg["username"], self.cfg["password"]),
+            credentials=AuthCredential(self.cfg["username"], password),
         )
         device = await connect(config)
         await device.update()
@@ -253,13 +377,15 @@ class PlugController:
         async with self._lock:
             if self._device is not None:
                 return self._device
+            password = unprotect_secret(self.cfg.get("password"))
             await self._locate()
             backend = self.cfg.get("backend", "auto").lower()
             order = ["kasa", "plugp100"] if backend == "auto" else [backend]
             errors = []
             for name in order:
                 try:
-                    device = await (self._connect_kasa() if name == "kasa" else self._connect_plugp100())
+                    device = await (self._connect_kasa(password) if name == "kasa"
+                                    else self._connect_plugp100(password))
                     self._device = device
                     self.log.info("plug connected via %s", name)
                     return device
@@ -410,7 +536,15 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="force dry_run for this run")
     args = parser.parse_args(argv)
 
-    cfg = load_config(Path(args.config))
+    try:
+        cfg = load_config(Path(args.config))
+    except (OSError, ValueError) as exc:
+        print(f"Could not read {args.config}: {exc}", file=sys.stderr)
+        return 1
+    problem = validate_config(cfg)
+    if problem:
+        print(f"Settings problem: {problem}", file=sys.stderr)
+        return 1
     logger = setup_logging(cfg.get("log_level", "INFO"))
     state = load_state()
 

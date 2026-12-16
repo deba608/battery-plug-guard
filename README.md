@@ -112,12 +112,15 @@ If you use the source version, open the app like this:
 ```
 
 In **Settings**, enter the plug's IP address, MAC address, and your Tapo email and
-password, then save. **Test mode** starts switched on, so the app does not switch the
-plug yet.
+password. Click **Test connection** to check that the app can reach the plug and sign
+in; it only reads the plug's state and never switches it. Then save. **Test mode** starts
+switched on, so the app does not switch the plug yet.
 
-> [!WARNING]
-> The password is stored as plain text in `config.json` on your laptop. Git ignores
-> this file; do not share it or commit it.
+> [!NOTE]
+> Your Tapo password is encrypted with Windows DPAPI before it is saved in `config.json`,
+> so only your Windows account on this laptop can read it. Git ignores this file; still
+> do not share or commit it. A plain-text password in an older `config.json` is encrypted
+> the next time you save Settings.
 
 ### 4. Test the plug (source version only)
 
@@ -260,7 +263,11 @@ the app after editing that file.
   both use `192.168.1.x` addresses, so a similar IP does not prove it.
 - Check that `mac` matches the plug's Device Info. If `mac` is empty, check that `host`
   still matches the plug's current IP.
-- Check the Tapo email and password.
+- Check the Tapo email and password. **Test connection** in Settings shows which of
+  these failed without switching the plug.
+- If Settings asks for the password again, it could not be decrypted for the current
+  Windows account (for example after copying `config.json` to another PC). Enter it again
+  and save.
 
 **`unsupported encryption type TPAP`**
 
