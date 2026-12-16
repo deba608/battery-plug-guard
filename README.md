@@ -15,7 +15,7 @@
 
 </div>
 
-<img src="assets/cycle.svg" alt="The battery runs down to 30% with the plug off, charges to 80% with the plug on, and repeats." width="100%">
+<img src="assets/battery-cycle.svg" alt="The battery runs down to 30% with the plug off, charges to 80% with the plug on, and repeats." width="100%">
 
 ## The problem
 
