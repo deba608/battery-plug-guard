@@ -1,0 +1,123 @@
+"""Settings tab and status text tests, run offscreen without showing a window."""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+import battery_plug_guard as core  # noqa: E402
+import battery_plug_app as app  # noqa: E402
+import guard_engine as ge  # noqa: E402
+
+
+class AppTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        for module, name, value in (
+            (core, "CONFIG_PATH", base / "config.json"),
+            (core, "STATE_PATH", base / "state.json"),
+        ):
+            original = getattr(module, name)
+            self.addCleanup(setattr, module, name, original)
+            setattr(module, name, value)
+        cfg = {
+            **core.DEFAULTS,
+            "plug": {**core.DEFAULTS["plug"], "username": "me@example.com", "password": "old-plain"},
+        }
+        core.CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
+        self.tab = app.SettingsTab()
+
+    def saved_config(self):
+        return json.loads(core.CONFIG_PATH.read_text(encoding="utf-8"))
+
+    def test_old_plain_password_loads_and_is_encrypted_on_save(self):
+        self.assertEqual(self.tab.password.text(), "old-plain")
+        self.tab.save()
+        saved = self.saved_config()
+        self.assertTrue(saved["plug"]["password"].startswith(core.SECRET_PREFIX))
+        self.assertNotIn("old-plain", saved["plug"]["password"])
+        self.assertIsNone(core.validate_config(core.load_config(core.CONFIG_PATH)))
+        self.tab.load()
+        self.assertEqual(self.tab.password.text(), "old-plain")
+
+    def test_settings_round_trip_new_fields(self):
+        self.tab.interval.setValue(120)
+        self.tab.currency.setText("$")
+        self.tab.rate.setValue(7.5)
+        self.tab.alert_sound.setChecked(False)
+        self.tab.notify_switches.setChecked(True)
+        self.tab.save()
+        saved = self.saved_config()
+        self.assertEqual(saved["battery"]["interval_seconds"], 120)
+        self.assertEqual(saved["power"], {"rate": 7.5, "currency": "$"})
+        self.assertEqual(saved["notifications"], {"sound": False, "switches": True})
+        self.assertEqual(self.tab.rate.prefix(), "$")
+        self.tab.interval.setValue(60)
+        self.tab.load()
+        self.assertEqual(self.tab.interval.value(), 120)
+        self.assertEqual(self.tab.currency.text(), "$")
+        self.assertFalse(self.tab.alert_sound.isChecked())
+        self.assertTrue(self.tab.notify_switches.isChecked())
+
+    def test_invalid_settings_are_not_saved(self):
+        self.tab.on_at.setValue(78)
+        self.tab.save()
+        self.assertIn("5% below", self.tab.result.text())
+        self.assertEqual(self.saved_config()["plug"]["password"], "old-plain")
+        self.tab.on_at.setValue(30)
+        self.tab.currency.setText("")
+        self.tab.save()
+        self.assertIn("currency symbol", self.tab.result.text())
+        self.tab.currency.setText("$")
+        self.tab.host.setText("999.1.1.1")
+        self.tab.save()
+        self.assertIn("IP address", self.tab.result.text())
+
+    def test_test_connection_uses_form_values_without_saving(self):
+        seen = []
+        original = ge.test_connection
+        ge.test_connection = lambda plug, logger: (seen.append(plug), "Connected. Fake.")[1]
+        self.addCleanup(setattr, ge, "test_connection", original)
+        self.tab.host.setText("192.168.1.77")
+        self.tab.password.setText("typed-secret")
+        self.tab.test_connection()
+        deadline = time.time() + 5
+        while time.time() < deadline and "Connected" not in self.tab.result.text():
+            self.qapp.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(self.tab.result.text(), "Connected. Fake.")
+        self.assertTrue(self.tab.test.isEnabled())
+        self.assertEqual(self.tab.test.text(), "Test connection")
+        self.assertEqual(seen[0]["host"], "192.168.1.77")
+        self.assertEqual(seen[0]["password"], "typed-secret")
+        self.assertEqual(self.saved_config()["plug"]["password"], "old-plain")
+
+    def test_test_connection_rejects_bad_ip_before_connecting(self):
+        original = ge.test_connection
+        ge.test_connection = lambda *_: self.fail("should not connect")
+        self.addCleanup(setattr, ge, "test_connection", original)
+        self.tab.host.setText("not-an-ip")
+        self.tab.test_connection()
+        self.assertIn("IP address", self.tab.result.text())
+
+    def test_status_text_prioritises_config_problems(self):
+        snap = {"config_error": "Settings problem: something", "error": "Can't reach the plug",
+                "mode": ge.AUTO, "plug_on": False, "dry_run": False, "off_at": 80, "on_at": 30}
+        self.assertEqual(app.status_text(snap), "Settings problem: something")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,11 @@
+# Keep line endings consistent so Windows commits produce no noise.
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.ps1 text eol=lf
+*.svg text eol=lf
+*.txt text eol=lf
+*.png binary
+*.ico binary
