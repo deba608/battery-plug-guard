@@ -330,6 +330,13 @@ class EngineTest(unittest.TestCase):
         self.assertIn("config.json", self.snapshots[-1]["config_error"])
         self.assertEqual(FakeController.switches, 0)
 
+    def test_non_object_config_is_reported(self):
+        core.CONFIG_PATH.write_text("[]", encoding="utf-8")
+        self.engine = self.make()
+        self.at(60)
+        self.assertIn("config.json", self.snapshots[-1]["config_error"])
+        self.assertEqual(FakeController.switches, 0)
+
     def test_saving_valid_settings_clears_the_config_error(self):
         self.write_config(battery={"off_at": 30, "on_at": 80})
         self.engine = self.make()

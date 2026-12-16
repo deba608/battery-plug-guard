@@ -115,7 +115,10 @@ def load_config(path: Path) -> dict:
     if not path.exists():
         path.write_text(json.dumps(DEFAULTS, indent=2), encoding="utf-8")
         return json.loads(json.dumps(DEFAULTS))
-    return deep_merge(DEFAULTS, json.loads(path.read_text(encoding="utf-8-sig")))
+    loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(loaded, dict):
+        raise ValueError("config.json must contain a JSON object")
+    return deep_merge(DEFAULTS, loaded)
 
 
 def validate_config(cfg: dict) -> str | None:
@@ -280,6 +283,7 @@ def acquire_single_instance() -> bool:
 
 def setup_logging(level: str) -> logging.Logger:
     logger = logging.getLogger("battery-plug-guard")
+    level = level if isinstance(level, str) else "INFO"
     logger.setLevel(getattr(logging, level.upper(), logging.INFO))
     if not logger.handlers:
         fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")

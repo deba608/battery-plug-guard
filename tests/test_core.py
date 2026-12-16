@@ -61,6 +61,14 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNotNone(core.validate_config(self.cfg))
 
 
+    def test_config_root_must_be_an_object(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text("[1, 2, 3]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                core.load_config(path)
+
+
 class StateTest(unittest.TestCase):
     def test_save_is_atomic_and_round_trips(self):
         with tempfile.TemporaryDirectory() as folder:

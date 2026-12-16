@@ -74,8 +74,14 @@ def set_start_at_sign_in(enabled: bool) -> None:
                 pass
 
 
+def _section(cfg: dict, name: str) -> dict:
+    value = cfg.get(name) if isinstance(cfg, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
 def is_configured(cfg: dict) -> bool:
-    return cfg["plug"]["username"] not in EMAIL_PLACEHOLDERS and bool(cfg["plug"]["password"])
+    plug = _section(cfg, "plug")
+    return plug.get("username") not in EMAIL_PLACEHOLDERS and bool(plug.get("password"))
 
 
 def _whole(value, default: int) -> int:
@@ -974,35 +980,37 @@ class SettingsTab(QWidget):
 
     def load(self) -> None:
         cfg = core.load_config(core.CONFIG_PATH)
-        battery, plug = cfg["battery"], cfg["plug"]
-        self.off_at.setValue(_whole(battery["off_at"], 80))
-        self.on_at.setValue(_whole(battery["on_at"], 30))
-        self.interval.setValue(_whole(battery["interval_seconds"], 60))
-        protect = _whole(battery["protect_below"], 50)
+        battery, plug = _section(cfg, "battery"), _section(cfg, "plug")
+        gaming, power = _section(cfg, "gaming"), _section(cfg, "power")
+        self.off_at.setValue(_whole(battery.get("off_at"), 80))
+        self.on_at.setValue(_whole(battery.get("on_at"), 30))
+        self.interval.setValue(_whole(battery.get("interval_seconds"), 60))
+        protect = _whole(battery.get("protect_below"), 50)
         self.protect_on.setChecked(protect > 0)
         self.protect.setEnabled(protect > 0)
         self.protect.setValue(protect if protect > 0 else 50)
-        self.host.setText(str(plug["host"]))
-        self.mac.setText(str(plug["mac"]))
+        self.host.setText(str(plug.get("host") or core.DEFAULTS["plug"]["host"]))
+        self.mac.setText(str(plug.get("mac") or ""))
         configured = is_configured(cfg)
-        self.email.setText(str(plug["username"]) if configured else "")
-        saved = str(plug["password"]) if configured else ""
+        self.email.setText(str(plug.get("username", "")) if configured else "")
+        saved = str(plug.get("password", "")) if configured else ""
         try:
             saved = core.unprotect_secret(saved)
         except ValueError:
             saved = ""
             self.result.setText("Couldn't read the saved password. Enter it again and save.")
         self.password.setText(saved)
-        self.dry_run.setChecked(bool(cfg["dry_run"]))
+        self.dry_run.setChecked(bool(cfg.get("dry_run", True)))
         if core.IS_EXE:
             self.sign_in.setChecked(starts_at_sign_in())
         self.games.clear()
-        apps = cfg["gaming"]["apps"]
+        apps = gaming.get("apps", [])
         self.games.addItems([str(app) for app in apps] if isinstance(apps, list) else [])
-        currency = str(cfg["power"]["currency"])
+        currency = power.get("currency", core.DEFAULTS["power"]["currency"])
+        currency = str(currency) if currency is not None else ""
         self.currency.setText(currency)
         self.rate.setPrefix(currency.strip())
-        self.rate.setValue(_number(cfg["power"]["rate"], 0.0))
+        self.rate.setValue(_number(power.get("rate"), 0.0))
         notes = cfg.get("notifications")
         notes = notes if isinstance(notes, dict) else {}
         self.alert_sound.setChecked(bool(notes.get("sound", True)))
@@ -1033,7 +1041,7 @@ class SettingsTab(QWidget):
             return
         cfg = core.load_config(core.CONFIG_PATH)
         plug = {
-            **cfg["plug"],
+            **_section(cfg, "plug"),
             "host": self.host.text().strip(),
             "mac": self.mac.text().strip(),
             "username": self.email.text().strip(),
@@ -1057,6 +1065,9 @@ class SettingsTab(QWidget):
             self.result.setText(problem)
             return
         cfg = core.load_config(core.CONFIG_PATH)
+        for name in ("battery", "plug", "gaming", "power"):
+            if not isinstance(cfg.get(name), dict):
+                cfg[name] = json.loads(json.dumps(core.DEFAULTS[name]))
         cfg["battery"].update(
             off_at=self.off_at.value(), on_at=self.on_at.value(),
             interval_seconds=self.interval.value(),

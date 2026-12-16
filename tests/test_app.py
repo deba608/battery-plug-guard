@@ -86,6 +86,21 @@ class AppTest(unittest.TestCase):
         self.tab.save()
         self.assertIn("IP address", self.tab.result.text())
 
+    def test_malformed_sections_open_as_defaults_and_are_repaired_by_save(self):
+        core.CONFIG_PATH.write_text(json.dumps(
+            {"plug": "oops", "battery": [], "gaming": None, "power": 5}), encoding="utf-8")
+        tab = app.SettingsTab()
+        self.assertFalse(app.is_configured({"plug": "oops"}))
+        self.assertEqual(tab.off_at.value(), 80)
+        self.assertEqual(tab.host.text(), core.DEFAULTS["plug"]["host"])
+        tab.email.setText("me@example.com")
+        tab.password.setText("pw")
+        tab.save()
+        self.assertIn("saved", tab.result.text())
+        saved = core.load_config(core.CONFIG_PATH)
+        self.assertIsNone(core.validate_config(saved))
+        self.assertTrue(saved["plug"]["password"].startswith(core.SECRET_PREFIX))
+
     def test_test_connection_uses_form_values_without_saving(self):
         seen = []
         original = ge.test_connection

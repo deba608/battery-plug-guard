@@ -1,5 +1,7 @@
 # Keep line endings consistent so Windows commits produce no noise.
 * text=auto
+.gitattributes text eol=lf
+.gitignore text eol=lf
 *.py text eol=lf
 *.md text eol=lf
 *.json text eol=lf
