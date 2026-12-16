@@ -1,0 +1,3 @@
+# Local-LAN control for Tapo/Kasa plugs. Install both: first is preferred.
+python-kasa>=0.7.0
+plugp100>=5.0.0

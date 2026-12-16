@@ -1,0 +1,16 @@
+{
+  "plug": {
+    "host": "192.168.1.50",
+    "username": "you@example.com",
+    "password": "your-tapo-account-password",
+    "backend": "auto"
+  },
+  "battery": {
+    "off_at": 80,
+    "on_at": 30,
+    "interval_seconds": 60,
+    "settle_seconds": 20
+  },
+  "dry_run": true,
+  "log_level": "INFO"
+}

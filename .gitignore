@@ -1,0 +1,14 @@
+# Holds real Tapo credentials
+config.json
+
+# Local state and notes
+state.json
+*.log*
+*.bak
+HANDOFF.md
+battery-80-alert.ps1
+.claude/
+
+# Python
+.venv/
+__pycache__/

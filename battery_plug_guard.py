@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Battery Plug Guard.
+
+Keeps a Tapo P110 (or any Kasa/Tapo plug) switching mains AC so the laptop
+battery stays inside a healthy window: stop charging at 80%, resume at 30%.
+
+Battery state is read with the Windows API (GetSystemPowerStatus) - no deps.
+Plug control is local-LAN via python-kasa (preferred) or plugp100.
+
+Usage:
+    python battery_plug_guard.py --status      # show battery + saved plug state
+    python battery_plug_guard.py --once        # evaluate once, act if needed
+    python battery_plug_guard.py               # run the loop (default)
+    python battery_plug_guard.py --on|--off    # force plug state (live only)
+    python battery_plug_guard.py --live        # override dry_run from config
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ctypes
+import json
+import logging
+import logging.handlers
+import sys
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+CONFIG_PATH = BASE / "config.json"
+STATE_PATH = BASE / "state.json"
+LOG_PATH = BASE / "battery-plug-guard.log"
+
+DEFAULTS = {
+    "plug": {
+        "host": "192.168.1.50",
+        "username": "you@example.com",
+        "password": "your-tapo-account-password",
+        "backend": "auto",
+    },
+    "battery": {
+        "off_at": 80,
+        "on_at": 30,
+        "interval_seconds": 60,
+        "settle_seconds": 20,
+    },
+    "dry_run": True,
+    "log_level": "INFO",
+}
+
+
+# ---------------------------------------------------------------- battery ----
+class SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", wintypes.DWORD),
+        ("BatteryFullLifeTime", wintypes.DWORD),
+    ]
+
+
+def read_battery() -> dict:
+    """Return {percent, ac, charging, no_battery}. percent is None if unknown."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows only (GetSystemPowerStatus)")
+    status = SYSTEM_POWER_STATUS()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+        raise ctypes.WinError()
+    pct = status.BatteryLifePercent
+    return {
+        "percent": None if pct == 255 else int(pct),
+        "ac": status.ACLineStatus == 1,
+        "charging": bool(status.BatteryFlag & 8),
+        "no_battery": status.BatteryFlag == 128,
+    }
+
+
+# ------------------------------------------------------------------ config ---
+def deep_merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def load_config(path: Path) -> dict:
+    if not path.exists():
+        path.write_text(json.dumps(DEFAULTS, indent=2), encoding="utf-8")
+        return json.loads(json.dumps(DEFAULTS))
+    return deep_merge(DEFAULTS, json.loads(path.read_text(encoding="utf-8-sig")))
+
+
+def load_state() -> dict:
+    if STATE_PATH.exists():
+        try:
+            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def save_state(state: dict) -> None:
+    STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def setup_logging(level: str) -> logging.Logger:
+    logger = logging.getLogger("battery-plug-guard")
+    logger.setLevel(getattr(logging, level.upper(), logging.INFO))
+    if not logger.handlers:
+        fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
+        fh = logging.handlers.RotatingFileHandler(
+            LOG_PATH, maxBytes=512_000, backupCount=3, encoding="utf-8"
+        )
+        fh.setFormatter(fmt)
+        logger.addHandler(fh)
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setFormatter(fmt)
+        logger.addHandler(sh)
+    return logger
+
+
+# -------------------------------------------------------------------- plug ---
+class PlugError(RuntimeError):
+    pass
+
+
+class PlugController:
+    """Talks to the plug over the LAN. Tries python-kasa, then plugp100."""
+
+    def __init__(self, cfg: dict, logger: logging.Logger, dry_run: bool):
+        self.cfg = cfg
+        self.log = logger
+        self.dry_run = dry_run
+        self._device = None
+        self._lock = asyncio.Lock()
+
+    async def _connect_kasa(self):
+        from kasa import Credentials, Discover
+
+        creds = Credentials(self.cfg["username"], self.cfg["password"])
+        try:
+            device = await Discover.discover_single(self.cfg["host"], credentials=creds)
+        except TypeError:  # older python-kasa signature
+            device = await Discover.discover_single(
+                self.cfg["host"],
+                username=self.cfg["username"],
+                password=self.cfg["password"],
+            )
+        await device.update()
+        return device
+
+    async def _connect_plugp100(self):
+        try:  # plugp100 >= 6
+            from plugp100.common.credentials import AuthCredential
+            from plugp100.devices.factory import DeviceConnectConfiguration, connect
+        except ImportError:  # plugp100 5.x
+            from plugp100.common.credentials import AuthCredential
+            from plugp100.new.device_factory import DeviceConnectConfiguration, connect
+
+        config = DeviceConnectConfiguration(
+            host=self.cfg["host"],
+            credentials=AuthCredential(self.cfg["username"], self.cfg["password"]),
+        )
+        device = await connect(config)
+        await device.update()
+        return device
+
+    async def _ensure(self):
+        async with self._lock:
+            if self._device is not None:
+                return self._device
+            backend = self.cfg.get("backend", "auto").lower()
+            order = ["kasa", "plugp100"] if backend == "auto" else [backend]
+            errors = []
+            for name in order:
+                try:
+                    device = await (self._connect_kasa() if name == "kasa" else self._connect_plugp100())
+                    self._device = device
+                    self.log.info("plug connected via %s", name)
+                    return device
+                except Exception as exc:  # noqa: BLE001 - try next backend
+                    errors.append(f"{name}: {exc}")
+                    self.log.debug("backend %s failed: %s", name, exc)
+            raise PlugError("cannot reach plug -> " + " | ".join(errors))
+
+    async def _call_toggle(self, device, on: bool) -> None:
+        names = ("turn_on", "turnOn") if on else ("turn_off", "turnOff")
+        for name in names:
+            fn = getattr(device, name, None)
+            if callable(fn):
+                await fn()
+                return
+        fn = getattr(device, "set_state", None)
+        if callable(fn):
+            await fn(on)
+            return
+        raise PlugError("device exposes no known on/off method")
+
+    async def state(self):
+        """True/False if the plug state is readable, else None."""
+        if self.dry_run:
+            return None
+        device = await asyncio.wait_for(self._ensure(), timeout=60)
+        await asyncio.wait_for(device.update(), timeout=25)
+        value = getattr(device, "is_on", None)
+        return value if isinstance(value, bool) else None
+
+    async def set_state(self, on: bool) -> None:
+        label = "ON" if on else "OFF"
+        if self.dry_run:
+            self.log.info("[dry-run] would turn plug %s", label)
+            return
+        device = await asyncio.wait_for(self._ensure(), timeout=60)
+        await asyncio.wait_for(self._call_toggle(device, on), timeout=25)
+        self.log.info("plug -> %s", label)
+
+    async def reset(self) -> None:
+        """Drop the cached connection so the next call reconnects."""
+        device, self._device = self._device, None
+        disconnect = getattr(device, "disconnect", None)
+        if callable(disconnect):
+            try:
+                await asyncio.wait_for(disconnect(), timeout=5)
+            except Exception as exc:  # noqa: BLE001 - connection is already being dropped
+                self.log.debug("disconnect failed: %r", exc)
+
+
+# ------------------------------------------------------------------ logic ----
+def evaluate(percent: int, plug_on: bool, cfg: dict) -> tuple[bool, str | None]:
+    off_at = int(cfg["off_at"])
+    on_at = int(cfg["on_at"])
+    if off_at <= on_at:
+        raise ValueError(f"off_at ({off_at}) must be greater than on_at ({on_at})")
+    if plug_on and percent >= off_at:
+        return False, f"battery {percent}% >= off_at {off_at}% -> cut AC"
+    if not plug_on and percent <= on_at:
+        return True, f"battery {percent}% <= on_at {on_at}% -> restore AC"
+    return plug_on, None
+
+
+async def run_once(controller: PlugController, state: dict, cfg: dict, logger: logging.Logger) -> bool:
+    battery = read_battery()
+    # The plug itself is the source of truth; saved state is only a fallback.
+    actual = await controller.state()
+    plug_on = bool(state.get("plug_on", True)) if actual is None else actual
+    logger.info(
+        "battery=%s%% ac=%s charging=%s plug=%s",
+        battery["percent"], battery["ac"], battery["charging"],
+        "ON" if plug_on else "OFF",
+    )
+    percent = battery["percent"]
+    if percent is None:
+        logger.warning("battery percent unknown - nothing to do")
+        return False
+    desired, reason = evaluate(percent, plug_on, cfg["battery"])
+    if reason is None:
+        return False
+    logger.info(reason)
+    await controller.set_state(desired)
+    state["plug_on"] = desired
+    state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    if not controller.dry_run:
+        save_state(state)
+    return True
+
+
+async def loop(controller: PlugController, state: dict, cfg: dict, logger: logging.Logger) -> None:
+    interval = max(15, int(cfg["battery"]["interval_seconds"]))
+    settle = max(0, int(cfg["battery"]["settle_seconds"]))
+    while True:
+        try:
+            changed = await run_once(controller, state, cfg, logger)
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep daemon alive
+            logger.error("cycle failed: %r", exc)
+            await controller.reset()
+            changed = False
+        await asyncio.sleep(settle if changed else interval)
+
+
+# -------------------------------------------------------------------- main ---
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Keep battery healthy via smart plug AC switching.")
+    parser.add_argument("--config", default=str(CONFIG_PATH))
+    parser.add_argument("--status", action="store_true", help="print battery + saved plug state")
+    parser.add_argument("--once", action="store_true", help="run one evaluation and exit")
+    parser.add_argument("--on", action="store_true", help="force plug ON (live)")
+    parser.add_argument("--off", action="store_true", help="force plug OFF (live)")
+    parser.add_argument("--live", action="store_true", help="disable dry_run for this run")
+    parser.add_argument("--dry-run", action="store_true", help="force dry_run for this run")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(Path(args.config))
+    logger = setup_logging(cfg.get("log_level", "INFO"))
+    state = load_state()
+
+    dry_run = bool(cfg.get("dry_run", True))
+    if args.live or args.on or args.off:
+        dry_run = False
+    if args.dry_run:
+        dry_run = True
+    controller = PlugController(cfg["plug"], logger, dry_run)
+
+    if args.status:
+        battery = read_battery()
+        logger.info("battery: %s%% | ac=%s | charging=%s", battery["percent"], battery["ac"], battery["charging"])
+        logger.info("saved plug state: %s | dry_run=%s", "ON" if state.get("plug_on", True) else "OFF", dry_run)
+        return 0
+
+    async def runner():
+        try:
+            if args.on or args.off:
+                await controller.set_state(bool(args.on))
+                if not dry_run:
+                    state["plug_on"] = bool(args.on)
+                    state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    save_state(state)
+                return
+            if args.once:
+                await run_once(controller, state, cfg, logger)
+                return
+            await loop(controller, state, cfg, logger)
+        finally:
+            await controller.reset()
+
+    try:
+        asyncio.run(runner())
+    except KeyboardInterrupt:
+        logger.info("stopped by user")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
