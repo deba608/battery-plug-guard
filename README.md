@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.svg" alt="Battery Plug Guard logo" width="128">
+<img src="assets/logo.png" alt="Battery Plug Guard logo" width="128">
 
 # Battery Plug Guard
 
