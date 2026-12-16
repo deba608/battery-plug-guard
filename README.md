@@ -57,8 +57,8 @@ restore capacity the battery has already lost.
 ## What you need
 
 - A Windows laptop with Python 3
-- A Tapo smart plug and a Tapo account. The tested model is the
-  [Tapo P110 on Amazon India](https://www.amazon.in/Tapo-TP-Link-P110-Monitoring-Controller/dp/B0CH3N4D3X?th=1)
+- A Tapo smart plug and a Tapo account. The tested model is the Tapo P110 on
+  [Amazon India](https://www.amazon.in/Tapo-TP-Link-P110-Monitoring-Controller/dp/B0CH3N4D3X?th=1)
   or [Flipkart](https://www.flipkart.com/topo-tapo-p110-smart-plug/p/itmd73f2f2c44525?pid=SSWHQWBPZUQZHTTB&lid=LSTSSWHQWBPZUQZHTTBGRTK6M&marketplace=FLIPKART)
 - 2.4 GHz Wi-Fi for the plug, on the same network as the laptop
 
