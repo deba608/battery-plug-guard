@@ -214,4 +214,16 @@ This project is not affiliated with TP-Link or HP.
 
 ## License
 
-[MIT](LICENSE)
+The code in this repository is released under the [MIT License](LICENSE). You can use,
+change and share it if you keep the copyright notice.
+
+It uses these libraries, which `pip` installs separately. They are not included in this
+repository and have their own licenses:
+
+| Library | License |
+|---|---|
+| [python-kasa](https://github.com/python-kasa/python-kasa) | GPL-3.0-or-later |
+| [plugp100](https://github.com/petretiandrea/plugp100) | GPL-3.0-only |
+
+If you share a version with these libraries bundled in, such as an `.exe`, the GPL's
+terms apply to that bundle.
