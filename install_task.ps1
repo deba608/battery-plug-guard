@@ -1,8 +1,8 @@
-# Registers BatteryPlugGuard to start at logon using pythonw (no console window).
+# Starts the Battery Plug Guard app in the tray at every login and adds a Desktop shortcut.
 $ErrorActionPreference = 'Stop'
 
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script = Join-Path $dir 'battery_plug_guard.py'
+$script = Join-Path $dir 'battery_plug_app.py'
 
 if (-not (Test-Path $script)) { throw "Missing $script" }
 
@@ -22,7 +22,7 @@ else { $python = Resolve-Python 'pythonw.exe' }
 if (-not $python) { $python = Resolve-Python 'python.exe' }
 if (-not $python) { throw 'python/pythonw not found (venv or PATH)' }
 
-$action = New-ScheduledTaskAction -Execute $python -Argument "`"$script`"" -WorkingDirectory $dir
+$action = New-ScheduledTaskAction -Execute $python -Argument "`"$script`" --background" -WorkingDirectory $dir
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -31,13 +31,25 @@ $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -MultipleInstances IgnoreNew
 
+# Stop a running copy first, so the new version takes over.
+Stop-ScheduledTask -TaskName 'BatteryPlugGuard' -ErrorAction SilentlyContinue
+
 Register-ScheduledTask `
     -TaskName 'BatteryPlugGuard' `
     -Action $action `
     -Trigger $trigger `
     -Settings $settings `
-    -Description 'Keep battery 30-80% via Tapo P110 smart plug' `
+    -Description 'Limits battery charging with a Tapo smart plug' `
     -Force | Out-Null
 
-Write-Host "Registered task 'BatteryPlugGuard' -> $python `"$script`""
-Write-Host "Test now:  Start-ScheduledTask -TaskName BatteryPlugGuard"
+$link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Battery Plug Guard.lnk'
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+$shortcut.TargetPath = $python
+$shortcut.Arguments = "`"$script`""
+$shortcut.WorkingDirectory = $dir
+$shortcut.IconLocation = Join-Path $dir 'assets\logo.ico'
+$shortcut.Save()
+
+Write-Host 'Battery Plug Guard will start at every login.'
+Write-Host "Desktop shortcut: $link"
+Write-Host 'Start it now: Start-ScheduledTask -TaskName BatteryPlugGuard'
