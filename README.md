@@ -49,7 +49,7 @@ If the connection drops, the app logs the error and tries again on the next chec
 If the router gives the plug a new IP address, the app finds it again by its MAC
 address.
 
-<img src="assets/app.png" alt="The app's Status tab, showing the battery level, plug state and battery health." width="560">
+<img src="assets/app.png" alt="The app's Status tab, showing an iOS-style battery gauge, plug state and battery health." width="560">
 
 It does not need Home Assistant or a server. This slows battery wear; it does not
 restore capacity the battery has already lost.
@@ -153,9 +153,13 @@ Click the icon to open the window, or right-click it for these actions:
 
 The window has three tabs:
 
-- **Status**: battery level, plug state and battery health
+- **Status**: an iOS-style battery gauge with the percentage inside, plug state and battery health
 - **Activity**: every switch, connection problem and change you made
 - **Settings**: limits, sleep protection and plug details
+
+The battery gauge fills in white during normal use (black in light mode), green while
+charging, red if the plug is not responding or the battery is at 20% or below, and grey
+when the limit is paused. The small ticks underneath mark the start and stop limits.
 
 The app notifies you if the plug stops responding, or if the battery is at the lower
 limit and not charging. It saves one battery health reading a day to
