@@ -13,8 +13,11 @@ import sys
 import time
 from ctypes import wintypes
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen,
+    QPixmap,
+)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -95,46 +98,102 @@ def tray_icon(snap: dict | None) -> QIcon:
 
 # ---------------------------------------------------------------- widgets ----
 class BatteryGauge(QWidget):
-    """The logo's battery, filled to the current level and marked at both limits."""
+    """An iOS-style battery: rounded shell, right-hand nub, fill and percentage inside."""
+
+    BODY_HEIGHT = 88
 
     def __init__(self):
         super().__init__()
-        self.percent, self.on_at, self.off_at = 0, 30, 80
-        self.setFixedHeight(104)
+        self.percent: int | None = None
+        self.on_at, self.off_at = 30, 80
+        self.charging, self.mode, self.error = False, ge.AUTO, None
+        self.setFixedHeight(126)
         self.setMinimumWidth(300)
 
     def show_state(self, snap: dict) -> None:
-        self.percent = snap["percent"] or 0
+        self.percent = snap["percent"]
         self.on_at, self.off_at = snap["on_at"], snap["off_at"]
-        self.setAccessibleName(f"Battery {self.percent}%")
+        self.charging = bool(snap.get("charging", snap["plug_on"] and snap["ac"]))
+        self.mode, self.error = snap["mode"], snap["error"]
+        level = "unknown" if self.percent is None else f"{self.percent}%"
+        self.setAccessibleName(f"Battery {level}")
         self.update()
+
+    def _fill_colour(self, ink: QColor) -> QColor:
+        if self.error:
+            return QColor("#FF453A")
+        if self.mode == ge.PAUSED:
+            return QColor("#8E8E93")
+        if self.charging:
+            return QColor("#34C759")
+        if self.percent is not None and self.percent <= 20:
+            return QColor("#FF453A")
+        return QColor(ink)
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         ink = self.palette().windowText().color()
-        body = QRectF(3, 3, self.width() - 27, 64)
+        window = self.palette().window().color()
+        shell = QColor(ink)
+        shell.setAlphaF(0.72)
+
+        # iOS-style shell: one rounded body with a small nub on the right.
+        nub_w, nub_gap, right_pad, top = 11.0, 6.0, 2.0, 2.0
+        body = QRectF(2.0, top, self.width() - 2.0 - right_pad - nub_gap - nub_w, self.BODY_HEIGHT)
+        body_radius = self.BODY_HEIGHT * 0.28
+        nub_h = self.BODY_HEIGHT * 0.36
+        nub = QRectF(body.right() + nub_gap, body.center().y() - nub_h / 2, nub_w, nub_h)
+
         painter.setPen(Qt.NoPen)
-        painter.setBrush(ink)
-        for y in (20, 42):
-            painter.drawRoundedRect(QRectF(body.right() + 2.5, y, 18, 8), 3, 3)
-        painter.setPen(QPen(ink, 5))
+        painter.setBrush(shell)
+        painter.drawRoundedRect(nub, nub_w / 2, nub_w / 2)
+        painter.setPen(QPen(shell, 4.0))
         painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(body, 14, 14)
+        painter.drawRoundedRect(body, body_radius, body_radius)
 
         inner = body.adjusted(8, 8, -8, -8)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(MARIGOLD))
-        width = inner.width() * self.percent / 100
-        if width > 0:
-            radius = min(7, width / 2)
-            painter.drawRoundedRect(QRectF(inner.left(), inner.top(), width, inner.height()), radius, radius)
+        fill_width = inner.width() * max(0, min(100, self.percent or 0)) / 100.0
+        fill_path = QPainterPath()
+        if fill_width > 0:
+            fill_radius = min(inner.height() * 0.24, fill_width / 2.0)
+            fill_path.addRoundedRect(QRectF(inner.left(), inner.top(), fill_width, inner.height()),
+                                     fill_radius, fill_radius)
+            fill = self._fill_colour(ink)
+            painter.fillPath(fill_path, fill)
 
+        # Percentage sits inside the battery; where the fill passes behind it, the digits invert.
+        font = QFont("Segoe UI")
+        font.setPixelSize(46)
+        font.setWeight(QFont.Bold)
+        painter.setFont(font)
+        metrics = QFontMetricsF(font)
+        digits = "–" if self.percent is None else str(self.percent)
+        baseline = QPointF(body.center().x() - metrics.horizontalAdvance(digits) / 2.0,
+                           body.center().y() + metrics.capHeight() / 2.0)
+        painter.setPen(ink)
+        painter.drawText(baseline, digits)
+        if fill_width > 0:
+            on_fill = QColor(window) if fill == ink else QColor("#0A0A0A")
+            painter.save()
+            painter.setClipPath(fill_path)
+            painter.setPen(on_fill)
+            painter.drawText(baseline, digits)
+            painter.restore()
+
+        # The charging limits stay visible as quiet ticks below the battery.
+        marker = QColor(ink)
+        marker.setAlphaF(0.65)
+        marker_font = QFont("Segoe UI")
+        marker_font.setPixelSize(12)
+        painter.setFont(marker_font)
         for level in (self.on_at, self.off_at):
             x = inner.left() + inner.width() * level / 100
-            painter.setPen(QPen(ink, 2))
-            painter.drawLine(int(x), int(body.bottom()) + 6, int(x), int(body.bottom()) + 13)
-            painter.drawText(QRectF(x - 40, body.bottom() + 14, 80, 20), Qt.AlignHCenter | Qt.AlignTop, f"{level}%")
+            painter.setPen(QPen(marker, 1.5))
+            painter.drawLine(QPointF(x, body.bottom() + 6), QPointF(x, body.bottom() + 12))
+            painter.setPen(marker)
+            painter.drawText(QRectF(x - 36, body.bottom() + 14, 72, 20),
+                             Qt.AlignHCenter | Qt.AlignTop, f"{level}%")
 
 
 class StatusTab(QWidget):
@@ -142,11 +201,6 @@ class StatusTab(QWidget):
         super().__init__()
         self._snap: dict | None = None
         self._configured = True
-        self.percent = QLabel("–")
-        font = self.percent.font()
-        font.setPixelSize(52)
-        font.setWeight(QFont.DemiBold)
-        self.percent.setFont(font)
         self.gauge = BatteryGauge()
         self.message = QLabel("Checking the battery and plug…")
         self.message.setWordWrap(True)
@@ -177,8 +231,7 @@ class StatusTab(QWidget):
         self.pause.setText("Pause limit")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 16, 24, 20)
-        layout.addWidget(self.percent)
+        layout.setContentsMargins(24, 20, 24, 20)
         layout.addWidget(self.gauge)
         layout.addWidget(self.message)
         layout.addSpacing(16)
@@ -192,7 +245,6 @@ class StatusTab(QWidget):
 
     def show_state(self, snap: dict, configured: bool) -> None:
         self._snap = snap
-        self.percent.setText("–" if snap["percent"] is None else f"{snap['percent']}%")
         self.gauge.show_state(snap)
         self.message.setText(status_text(snap) if configured else "Add your plug's details in Settings to start.")
         if snap["error"]:
