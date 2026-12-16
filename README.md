@@ -303,12 +303,15 @@ This creates `dist\BatteryPlugGuard.exe` in a clean environment and checks that 
 
 ## License
 
+Battery Plug Guard © 2026 Debashish Pradhan.
+
 | What | License | In short |
 |---|---|---|
 | Source code in this repository | [MIT](LICENSE) | Use, change and share it, even commercially, if you keep the copyright notice |
 | `BatteryPlugGuard.exe` | [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html) | Use and share it freely; if you share it or a changed version, offer the source code too |
 
-The `.exe` is under the GPL because it includes GPL libraries:
+The `.exe` is distributed under GPL-3.0 because it bundles GPL libraries; the project's
+own source code remains available under MIT. The GPL libraries are:
 
 | Library | License |
 |---|---|

@@ -22,6 +22,7 @@ def main() -> None:
     packages = sorted((d for d in metadata.distributions() if d.metadata["Name"].lower() not in BUILD_ONLY | NOT_BUNDLED),
                       key=lambda d: d.metadata["Name"].lower())
     out = ["Battery Plug Guard for Windows: third-party licenses", "",
+           "Battery Plug Guard Copyright (c) 2026 Debashish Pradhan.",
            "BatteryPlugGuard.exe bundles the software below. Because it includes GPL libraries, the .exe as a",
            "whole is distributed under the GNU General Public License version 3. Battery Plug Guard's own",
            "source code is also available under the MIT License:",
