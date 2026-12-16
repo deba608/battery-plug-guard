@@ -39,6 +39,9 @@ class ConfigTest(unittest.TestCase):
         cfg = copy.deepcopy(self.cfg)
         cfg["dry_run"] = "false"
         self.assertIn("dry_run", core.validate_config(cfg))
+        cfg = copy.deepcopy(self.cfg)
+        cfg["battery"]["keep_limit_sleep"] = "yes"
+        self.assertIn("keep_limit_sleep", core.validate_config(cfg))
 
     def test_notifications_must_be_booleans(self):
         self.assertIsNone(core.validate_config(self.cfg))

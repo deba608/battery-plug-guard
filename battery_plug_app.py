@@ -845,11 +845,17 @@ class SettingsTab(QWidget):
             box.setSuffix("%")
             box.setMaximumWidth(110)
         self.protect_on = QCheckBox("Turn the plug on before sleep or shutdown if the battery is below")
-        self.protect_on.toggled.connect(self.protect.setEnabled)
+        self.protect_on.toggled.connect(self._sync_protect)
         protect_row = QHBoxLayout()
         protect_row.addWidget(self.protect_on)
         protect_row.addWidget(self.protect)
         protect_row.addStretch()
+        self.keep_sleep = QCheckBox("Keep the charge limit while asleep or shut down "
+                                    "(the laptop sleeps on battery)")
+        self.keep_sleep.setToolTip(
+            "The plug stays off through sleep unless the battery reaches the start-charging "
+            "level. Windows hibernates at the critical battery level.")
+        self.keep_sleep.toggled.connect(self._sync_protect)
 
         self.host, self.mac, self.email, self.password = (QLineEdit() for _ in range(4))
         self.mac.setPlaceholderText("Finds the plug if its IP address changes")
@@ -903,6 +909,7 @@ class SettingsTab(QWidget):
         form.addRow("Start charging at", self.on_at)
         form.addRow("Check every", self.interval)
         form.addRow(protect_row)
+        form.addRow(self.keep_sleep)
         form.addRow("Keep charging while\nthese games run", game_row)
         form.addRow("Electricity rate per kWh", self.rate)
         form.addRow("Currency symbol", self.currency)
@@ -987,8 +994,9 @@ class SettingsTab(QWidget):
         self.interval.setValue(_whole(battery.get("interval_seconds"), 60))
         protect = _whole(battery.get("protect_below"), 50)
         self.protect_on.setChecked(protect > 0)
-        self.protect.setEnabled(protect > 0)
         self.protect.setValue(protect if protect > 0 else 50)
+        self.keep_sleep.setChecked(bool(battery.get("keep_limit_sleep", False)))
+        self._sync_protect()
         self.host.setText(str(plug.get("host") or core.DEFAULTS["plug"]["host"]))
         self.mac.setText(str(plug.get("mac") or ""))
         configured = is_configured(cfg)
@@ -1015,6 +1023,11 @@ class SettingsTab(QWidget):
         notes = notes if isinstance(notes, dict) else {}
         self.alert_sound.setChecked(bool(notes.get("sound", True)))
         self.notify_switches.setChecked(bool(notes.get("switches", False)))
+
+    def _sync_protect(self) -> None:
+        keep = self.keep_sleep.isChecked()
+        self.protect_on.setEnabled(not keep)
+        self.protect.setEnabled(not keep and self.protect_on.isChecked())
 
     def plug_problem(self) -> str | None:
         parts = self.host.text().strip().split(".")
@@ -1071,7 +1084,8 @@ class SettingsTab(QWidget):
         cfg["battery"].update(
             off_at=self.off_at.value(), on_at=self.on_at.value(),
             interval_seconds=self.interval.value(),
-            protect_below=self.protect.value() if self.protect_on.isChecked() else 0)
+            protect_below=self.protect.value() if self.protect_on.isChecked() else 0,
+            keep_limit_sleep=self.keep_sleep.isChecked())
         cfg["plug"].update(
             host=self.host.text().strip(), mac=self.mac.text().strip(),
             username=self.email.text().strip())

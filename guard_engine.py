@@ -397,9 +397,17 @@ class GuardEngine:
 
     async def _do_protect(self) -> None:
         """The laptop is about to sleep or shut down and cannot switch the plug later."""
-        limit = int(self.cfg["battery"].get("protect_below", 0))
+        battery_cfg = self.cfg["battery"]
         percent = core.read_battery()["percent"]
-        if percent is None or percent >= limit or self.plug_on:
+        if percent is None or self.plug_on:
+            return
+        if bool(battery_cfg.get("keep_limit_sleep", False)):
+            # Keep the cap: let the laptop sleep on battery and only charge if it is low.
+            if percent <= int(battery_cfg["on_at"]):
+                await self._switch(True, f"Battery {percent}% before sleep or shutdown, plug turned on")
+            return
+        limit = int(battery_cfg.get("protect_below", 0))
+        if percent >= limit:
             return
         await self._switch(True, f"Battery {percent}% before sleep or shutdown, plug turned on")
 

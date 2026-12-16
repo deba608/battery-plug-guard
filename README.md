@@ -251,6 +251,7 @@ the app after editing that file.
 | `interval_seconds` | 60 | Time between checks (minimum 15) |
 | `settle_seconds` | 20 | Wait after switching the plug (terminal version only) |
 | `protect_below` | 50 | Turn the plug on before sleep or shutdown below this level; 0 turns this off |
+| `keep_limit_sleep` | false | Keep the charge limit during sleep or shutdown: leave the plug off unless the battery is at or below `on_at` |
 | `apps` (in `gaming`) | empty | Games that keep the charger on, for example `["game.exe"]` |
 | `rate` (in `power`) | 0 | Electricity price per kWh; 0 hides the cost |
 | `currency` (in `power`) | ₹ | Symbol shown before costs |
@@ -297,9 +298,12 @@ This is normal between 80% and 30%. Use **Turn charger on** to start early.
 > the laptop is not charging while it is off, turn the plug on in the Tapo app.
 
 - After the app turns the plug on for sleep or shutdown, the battery can charge to 100%.
-  To keep the limit overnight, set the sleep protection level in Settings close to the
-  start-charging level. The laptop then sleeps on battery and the plug stays off; Windows
-  hibernates it at the critical battery level, and the app turns the plug on when you wake it.
+  To keep the limit during sleep, tick **Keep the charge limit while asleep or shut down**
+  in Settings. The plug then stays off and the laptop sleeps on battery; Windows
+  hibernates it at the critical battery level, and the app turns the plug on after you
+  wake it only if the battery is at the start-charging level. After a shutdown, the plug
+  stays off until the app runs again and finds the battery low. Alternatively, leave that
+  option off and set the sleep protection level close to the start-charging level.
 - The laptop runs on battery between 80% and 30%. This uses charge cycles and can
   reduce gaming performance. Raise `on_at` for shallower cycles.
 - Keep `on_at` well above the Windows critical battery level.
