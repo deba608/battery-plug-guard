@@ -10,6 +10,7 @@
 ![Windows 11](https://img.shields.io/badge/Windows-11-8F46DA)
 ![Python 3](https://img.shields.io/badge/Python-3-8F46DA)
 ![Tested with Tapo P110](https://img.shields.io/badge/tested_with-Tapo_P110-333333)
+[![Tests](https://github.com/deba608/battery-plug-guard/actions/workflows/tests.yml/badge.svg)](https://github.com/deba608/battery-plug-guard/actions/workflows/tests.yml)
 
 [Download](https://github.com/deba608/battery-plug-guard/releases/latest) &nbsp;&nbsp; [Setup guide](#setup-guide) &nbsp;&nbsp; [Daily use](#daily-use) &nbsp;&nbsp; [Settings](#settings) &nbsp;&nbsp; [Troubleshooting](#troubleshooting) &nbsp;&nbsp; [Limitations](#limitations)
 
@@ -190,7 +191,9 @@ Use **Refresh** next to **Last check** to re-read the laptop battery and check t
 plug link immediately instead of waiting for the next minute.
 
 The app notifies you if the plug stops responding, or if the battery is at the lower
-limit and not charging. It saves one battery health reading a day to
+limit and not charging, and plays a sound so the alert is not missed when Windows Focus
+Assist hides notifications. You can turn the sound off, or ask for a notification each
+time the plug switches, in **Settings**. It saves one battery health reading a day to
 `battery-health.csv`.
 
 The `.exe` keeps its settings and logs in `%LOCALAPPDATA%\Battery Plug Guard`. To remove
@@ -210,8 +213,8 @@ launcher. The app only looks at the names of running programs.
 ### Power use and cost
 
 The plug measures the power itself, so this works on plugs with energy monitoring, such
-as the P110. Enter your electricity rate in **Settings** to see the cost. To use a
-currency other than ₹, change `currency` in `config.json`.
+as the P110. Enter your electricity rate and currency symbol in **Settings** to see the
+cost.
 
 ### Battery health
 
@@ -249,8 +252,10 @@ the app after editing that file.
 | `settle_seconds` | 20 | Wait after switching the plug (terminal version only) |
 | `protect_below` | 50 | Turn the plug on before sleep or shutdown below this level; 0 turns this off |
 | `apps` (in `gaming`) | empty | Games that keep the charger on, for example `["game.exe"]` |
-| `rate` (in `power`) | 0 | Electricity price per unit (kWh); 0 hides the cost |
+| `rate` (in `power`) | 0 | Electricity price per kWh; 0 hides the cost |
 | `currency` (in `power`) | ₹ | Symbol shown before costs |
+| `sound` (in `notifications`) | true | Play a sound when there is a battery or plug alert |
+| `switches` (in `notifications`) | false | Show a notification whenever the plug switches |
 | `backend` | `auto` | `auto`, `kasa` or `plugp100` |
 | `dry_run` | `true` | Test mode: log actions without switching the plug |
 | `log_level` | `INFO` | Use `DEBUG` for more detail |
@@ -292,6 +297,9 @@ This is normal between 80% and 30%. Use **Turn charger on** to start early.
 > the laptop is not charging while it is off, turn the plug on in the Tapo app.
 
 - After the app turns the plug on for sleep or shutdown, the battery can charge to 100%.
+  To keep the limit overnight, set the sleep protection level in Settings close to the
+  start-charging level. The laptop then sleeps on battery and the plug stays off; Windows
+  hibernates it at the critical battery level, and the app turns the plug on when you wake it.
 - The laptop runs on battery between 80% and 30%. This uses charge cycles and can
   reduce gaming performance. Raise `on_at` for shallower cycles.
 - Keep `on_at` well above the Windows critical battery level.
@@ -306,7 +314,9 @@ This project is not affiliated with TP-Link or HP.
 powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-This creates `dist\BatteryPlugGuard.exe` in a clean environment and checks that it works.
+This creates `dist\BatteryPlugGuard.exe` in a clean environment, checks that it works,
+and writes `dist\BatteryPlugGuard.exe.sha256` for the release page. Tests run on every
+push and pull request through GitHub Actions.
 
 ## License
 

@@ -13,6 +13,7 @@ import asyncio
 import csv
 import ctypes
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -33,6 +34,7 @@ GAME_CHECK_SECONDS = 10
 SETTLE_SECONDS = 6  # charger power and the plug's watt reading lag behind a switch
 GAME_GRACE_SECONDS = 120  # a restart or a crash should not toggle the plug
 ERROR_RETRY_SECONDS = 15  # pause after an unexpected error before checking again
+ACTIVITY_COMPACT_BYTES = 256_000  # trim activity.jsonl once it grows past this size
 
 
 # ---------------------------------------------------------------- activity ---
@@ -46,6 +48,17 @@ def load_events(path: Path | None = None) -> list[dict]:
             except ValueError:
                 continue  # a partly written line after a power loss
     return events[-MAX_EVENTS:]
+
+
+def compact_activity(path: Path | None = None) -> None:
+    """Trim the activity file to its newest entries once it has grown large enough."""
+    path = path or ACTIVITY_PATH
+    if not path.exists() or path.stat().st_size <= ACTIVITY_COMPACT_BYTES:
+        return
+    keep = path.read_text(encoding="utf-8").splitlines()[-MAX_EVENTS:]
+    temporary = path.with_suffix(".jsonl.tmp")
+    temporary.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def friendly_error(exc: BaseException) -> str:
@@ -531,6 +544,7 @@ class GuardEngine:
         try:
             with ACTIVITY_PATH.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(event) + "\n")
+            compact_activity(ACTIVITY_PATH)
         except OSError as exc:
             self.log.error("could not save activity: %r", exc)
         self._on_event(event)

@@ -40,6 +40,18 @@ class ConfigTest(unittest.TestCase):
         cfg["dry_run"] = "false"
         self.assertIn("dry_run", core.validate_config(cfg))
 
+    def test_notifications_must_be_booleans(self):
+        self.assertIsNone(core.validate_config(self.cfg))
+        cfg = copy.deepcopy(self.cfg)
+        del cfg["notifications"]
+        self.assertIsNone(core.validate_config(cfg))
+        for bad in ({"sound": "yes", "switches": False},
+                    {"sound": True, "switches": 1},
+                    "loud"):
+            cfg = copy.deepcopy(self.cfg)
+            cfg["notifications"] = bad
+            self.assertIsNotNone(core.validate_config(cfg), bad)
+
     def test_mac_must_be_twelve_hex_or_empty(self):
         self.cfg["plug"]["mac"] = ""
         self.assertIsNone(core.validate_config(self.cfg))

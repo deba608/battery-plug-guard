@@ -1,5 +1,6 @@
+# Pinned to the versions the app was built and tested with.
 # Local-LAN control for Tapo/Kasa plugs. Install both: python-kasa also finds the plug by MAC.
-python-kasa>=0.13.0
-plugp100>=6.0.2
+python-kasa==0.13.0
+plugp100==6.0.2
 # Desktop app
-PySide6-Essentials>=6.8
+PySide6-Essentials==6.12.1

@@ -33,4 +33,9 @@ $report = Join-Path $build 'self-test.txt'
 $test = Start-Process dist\BatteryPlugGuard.exe -ArgumentList '--self-test', "`"$report`"" -Wait -PassThru
 Get-Content $report
 if ($test.ExitCode -ne 0) { throw 'The .exe failed its self-test' }
+
+$hash = (Get-FileHash (Join-Path $PSScriptRoot 'dist\BatteryPlugGuard.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -Path (Join-Path $PSScriptRoot 'dist\BatteryPlugGuard.exe.sha256') `
+    -Value "$hash  BatteryPlugGuard.exe" -Encoding ascii
+Write-Host "SHA-256: $hash"
 Write-Host 'Built dist\BatteryPlugGuard.exe'

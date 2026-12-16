@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import winreg
+import winsound
 from ctypes import wintypes
 from datetime import date
 from pathlib import Path
@@ -639,7 +640,7 @@ class PowerTab(QWidget):
                 "–" if units is None or not rate else f"{snap['currency']}{units * rate:,.2f}")
         source = "Measured by the plug. Counts only what is plugged into it."
         self.note.setText(
-            f"{source} Cost uses {snap['currency']}{rate:,.2f} per unit." if rate
+            f"{source} Cost uses {snap['currency']}{rate:,.2f} per kWh." if rate
             else f"{source} To see the cost, add your electricity rate in Settings.")
 
 
@@ -867,11 +868,26 @@ class SettingsTab(QWidget):
         game_row = QHBoxLayout()
         game_row.addWidget(self.games, 1)
         game_row.addLayout(game_buttons)
+        self.protect.setToolTip(
+            "Set this near the start-charging level to keep the limit through sleep; "
+            "the laptop then sleeps on battery.")
+        self.interval = QSpinBox()
+        self.interval.setRange(15, 3600)
+        self.interval.setSuffix(" s")
+        self.interval.setMaximumWidth(110)
+        self.interval.setToolTip("How often to read the battery and check the plug (15 seconds or more)")
+        self.currency = QLineEdit()
+        self.currency.setMaxLength(4)
+        self.currency.setMaximumWidth(70)
+        self.currency.setPlaceholderText("\u20b9")
         self.rate = QDoubleSpinBox()
         self.rate.setRange(0, 1000)
         self.rate.setDecimals(2)
         self.rate.setMaximumWidth(140)
         self.rate.setSpecialValueText("Not set")
+        self.currency.textChanged.connect(lambda text: self.rate.setPrefix(text.strip()))
+        self.alert_sound = QCheckBox("Play a sound when there is a battery or plug alert")
+        self.notify_switches = QCheckBox("Show a notification when the plug switches on or off")
         self.dry_run = QCheckBox("Test mode: record what would happen without switching the plug")
 
         form = QFormLayout()
@@ -879,9 +895,11 @@ class SettingsTab(QWidget):
         form.setVerticalSpacing(10)
         form.addRow("Stop charging at", self.off_at)
         form.addRow("Start charging at", self.on_at)
+        form.addRow("Check every", self.interval)
         form.addRow(protect_row)
         form.addRow("Keep charging while\nthese games run", game_row)
-        form.addRow("Electricity rate per unit", self.rate)
+        form.addRow("Electricity rate per kWh", self.rate)
+        form.addRow("Currency symbol", self.currency)
         form.addRow("Plug IP address", self.host)
         form.addRow("Plug MAC address", self.mac)
         form.addRow("Tapo email", self.email)
@@ -891,6 +909,8 @@ class SettingsTab(QWidget):
                       f"in {core.CONFIG_PATH.name}.")
         note.setWordWrap(True)
         form.addRow("", note)
+        form.addRow(self.alert_sound)
+        form.addRow(self.notify_switches)
         form.addRow(self.dry_run)
         self.sign_in = QCheckBox("Start in the tray when I sign in to Windows")
         if core.IS_EXE:
@@ -923,7 +943,7 @@ class SettingsTab(QWidget):
         layout.addWidget(scroll, 1)
         layout.addLayout(footer)
         # The wheel should scroll the page, not change a limit the pointer passes over.
-        for box in (self.off_at, self.on_at, self.protect, self.rate):
+        for box in (self.off_at, self.on_at, self.protect, self.interval, self.rate):
             box.setFocusPolicy(Qt.StrongFocus)
             box.installEventFilter(self)
         self.load()
@@ -957,6 +977,7 @@ class SettingsTab(QWidget):
         battery, plug = cfg["battery"], cfg["plug"]
         self.off_at.setValue(_whole(battery["off_at"], 80))
         self.on_at.setValue(_whole(battery["on_at"], 30))
+        self.interval.setValue(_whole(battery["interval_seconds"], 60))
         protect = _whole(battery["protect_below"], 50)
         self.protect_on.setChecked(protect > 0)
         self.protect.setEnabled(protect > 0)
@@ -978,8 +999,14 @@ class SettingsTab(QWidget):
         self.games.clear()
         apps = cfg["gaming"]["apps"]
         self.games.addItems([str(app) for app in apps] if isinstance(apps, list) else [])
-        self.rate.setPrefix(str(cfg["power"]["currency"]))
+        currency = str(cfg["power"]["currency"])
+        self.currency.setText(currency)
+        self.rate.setPrefix(currency.strip())
         self.rate.setValue(_number(cfg["power"]["rate"], 0.0))
+        notes = cfg.get("notifications")
+        notes = notes if isinstance(notes, dict) else {}
+        self.alert_sound.setChecked(bool(notes.get("sound", True)))
+        self.notify_switches.setChecked(bool(notes.get("switches", False)))
 
     def plug_problem(self) -> str | None:
         parts = self.host.text().strip().split(".")
@@ -994,6 +1021,9 @@ class SettingsTab(QWidget):
     def problem(self) -> str | None:
         if self.on_at.value() > self.off_at.value() - 5:
             return "Start charging must be at least 5% below Stop charging."
+        symbol = self.currency.text().strip()
+        if not symbol or len(symbol) > 4:
+            return "Enter a short currency symbol, for example \u20b9 or $."
         return self.plug_problem()
 
     def test_connection(self) -> None:
@@ -1029,6 +1059,7 @@ class SettingsTab(QWidget):
         cfg = core.load_config(core.CONFIG_PATH)
         cfg["battery"].update(
             off_at=self.off_at.value(), on_at=self.on_at.value(),
+            interval_seconds=self.interval.value(),
             protect_below=self.protect.value() if self.protect_on.isChecked() else 0)
         cfg["plug"].update(
             host=self.host.text().strip(), mac=self.mac.text().strip(),
@@ -1036,6 +1067,11 @@ class SettingsTab(QWidget):
         cfg["dry_run"] = self.dry_run.isChecked()
         cfg["gaming"]["apps"] = self._game_names()
         cfg["power"]["rate"] = round(self.rate.value(), 2)
+        cfg["power"]["currency"] = self.currency.text().strip()
+        cfg["notifications"] = {
+            "sound": self.alert_sound.isChecked(),
+            "switches": self.notify_switches.isChecked(),
+        }
         temporary = core.CONFIG_PATH.with_suffix(".json.tmp")
         try:
             cfg["plug"]["password"] = core.protect_secret(self.password.text())
@@ -1146,9 +1182,25 @@ class MainWindow(QMainWindow):
 
         bridge.snapshot.connect(self.show_state)
         bridge.event.connect(self.activity.add)
-        bridge.alert.connect(
-            lambda title, text: self.tray.showMessage(title, text, QSystemTrayIcon.Warning, 15000))
+        bridge.event.connect(self._notify_switch)
+        bridge.alert.connect(self.show_alert)
         self._sync_actions()
+
+    def _notification_setting(self, name: str, default: bool) -> bool:
+        notes = self.engine.cfg.get("notifications")
+        return bool(notes.get(name, default)) if isinstance(notes, dict) else default
+
+    def show_alert(self, title: str, text: str) -> None:
+        self.tray.showMessage(title, text, QSystemTrayIcon.Warning, 15000)
+        if self._notification_setting("sound", True):
+            try:
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            except RuntimeError:
+                pass
+
+    def _notify_switch(self, event: dict) -> None:
+        if event.get("kind") in ("on", "off") and self._notification_setting("switches", False):
+            self.tray.showMessage(APP_NAME, event.get("text", ""), QSystemTrayIcon.Information, 8000)
 
     def command(self, name: str) -> None:
         if name in ("charge", "off", "full", "pause", "resume"):

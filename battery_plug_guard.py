@@ -29,7 +29,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 IS_EXE = bool(getattr(sys, "frozen", False))
 BASE = Path(__file__).resolve().parent  # program files; a temporary folder in the .exe
@@ -66,6 +66,7 @@ DEFAULTS = {
     },
     "gaming": {"apps": []},
     "power": {"rate": 0.0, "currency": "\u20b9"},
+    "notifications": {"sound": True, "switches": False},
     "dry_run": True,
     "log_level": "INFO",
 }
@@ -169,6 +170,12 @@ def validate_config(cfg: dict) -> str | None:
         return "Electricity rate (power.rate) must be a number, 0 or more."
     if not isinstance(power.get("currency", ""), str):
         return "power.currency must be text, for example the currency symbol."
+    notifications = cfg.get("notifications", {})
+    if not isinstance(notifications, dict):
+        return "The notifications section in config.json must be an object."
+    for key, default in (("sound", True), ("switches", False)):
+        if not isinstance(notifications.get(key, default), bool):
+            return f"notifications.{key} in config.json must be true or false, without quotes."
     if not isinstance(cfg.get("dry_run", True), bool):
         return "dry_run in config.json must be true or false, without quotes."
     if not isinstance(cfg.get("log_level", "INFO"), str):

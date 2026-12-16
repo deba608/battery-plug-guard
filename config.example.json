@@ -20,6 +20,10 @@
     "rate": 0,
     "currency": "\u20b9"
   },
+  "notifications": {
+    "sound": true,
+    "switches": false
+  },
   "dry_run": true,
   "log_level": "INFO"
 }

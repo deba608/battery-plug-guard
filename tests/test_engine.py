@@ -373,6 +373,22 @@ class EngineTest(unittest.TestCase):
         FakeController.broken = True
         self.assertIn("Can't reach the plug", ge.test_connection({}, LOG, FakeController))
 
+    def test_activity_file_is_trimmed_when_it_grows_large(self):
+        with ge.ACTIVITY_PATH.open("w", encoding="utf-8") as handle:
+            for index in range(ge.MAX_EVENTS + 50):
+                handle.write(json.dumps({"time": "2026-12-17 00:00:00", "kind": "info",
+                                         "text": f"entry {index}"}) + "\n")
+        original = ge.ACTIVITY_COMPACT_BYTES
+        ge.ACTIVITY_COMPACT_BYTES = 100
+        self.addCleanup(setattr, ge, "ACTIVITY_COMPACT_BYTES", original)
+        self.engine._event("info", "latest")
+        lines = ge.load_events()
+        self.assertEqual(len(lines), ge.MAX_EVENTS)
+        self.assertEqual(lines[-1]["text"], "latest")
+        self.assertEqual(len(ge.ACTIVITY_PATH.read_text(encoding="utf-8").splitlines()),
+                         ge.MAX_EVENTS)
+        self.assertFalse(ge.ACTIVITY_PATH.with_suffix(".jsonl.tmp").exists())
+
     def test_friendly_errors(self):
         self.assertIn("saved Tapo password", ge.friendly_error(
             ValueError("could not decrypt the saved Tapo password")))
