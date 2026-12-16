@@ -35,7 +35,7 @@ If the laptop cannot refuse the power, cut the power at the wall:
 wall socket -> Tapo plug -> laptop charger -> laptop
 ```
 
-A small Python script runs in the background on the laptop. Once a minute it reads the
+A small app runs in the tray next to the clock. Once a minute it reads the
 battery level from Windows and the plug's state over the local network, then decides:
 
 | Battery | Plug | Action |
@@ -45,9 +45,11 @@ battery level from Windows and the plug's state over the local network, then dec
 | Anything else | either | Do nothing |
 
 The wide gap between the two levels stops the plug from switching on and off rapidly.
-If the connection drops, the script logs the error and tries again on the next check.
-If the router gives the plug a new IP address, the script finds it again by its MAC
+If the connection drops, the app logs the error and tries again on the next check.
+If the router gives the plug a new IP address, the app finds it again by its MAC
 address.
+
+<img src="assets/app.png" alt="The app's Status tab, showing the battery level, plug state and battery health." width="560">
 
 It does not need Home Assistant or a server. This slows battery wear; it does not
 restore capacity the battery has already lost.
@@ -64,7 +66,7 @@ Tested with:
 |---|---|
 | Laptop | Victus by HP 16.1", Windows 11, Python 3.14 |
 | Plug | Tapo P110, hardware 1.20, firmware 1.4.3 |
-| Library | plugp100 6.0.2 |
+| Libraries | plugp100 6.0.2, PySide6 6.12.1 |
 
 Other Tapo and Kasa plugs may work but have not been tested.
 
@@ -89,20 +91,23 @@ Copy-Item config.example.json config.json
 
 ### 3. Add your details
 
-Open `config.json` and set:
+Open the app:
 
-- `host`: the plug's IP address
-- `mac`: the plug's MAC address, so the script can find the plug if its IP changes
-- `username`: your Tapo account email
-- `password`: your Tapo account password
+```powershell
+.\.venv\Scripts\pythonw battery_plug_app.py
+```
+
+In **Settings**, enter the plug's IP address, MAC address, and your Tapo email and
+password, then save. **Test mode** starts switched on, so the app does not switch the
+plug yet.
 
 > [!WARNING]
-> The password is stored as plain text on your laptop. Git ignores `config.json`; do
-> not share it or commit it.
+> The password is stored as plain text in `config.json` on your laptop. Git ignores
+> this file; do not share it or commit it.
 
 ### 4. Test the plug
 
-These commands switch the plug for real, even while `dry_run` is `true`:
+These commands switch the plug for real, even in test mode:
 
 ```powershell
 .\.venv\Scripts\python battery_plug_guard.py --off
@@ -115,16 +120,16 @@ running through this plug.
 
 ### 5. Go live
 
-Set `"dry_run": false` in `config.json`. Until you do, the background script only logs
-what it would do. Then install the startup task and start it:
+In **Settings**, turn off **Test mode** and save. If the battery is already at 80% or
+above, the plug turns off straight away.
+
+To start the app at every login and add a Desktop shortcut, right-click the tray icon,
+choose **Quit**, then run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_task.ps1
 Start-ScheduledTask -TaskName BatteryPlugGuard
 ```
-
-It now starts at every login, without a window. If the battery is already at 80% or
-above, the plug turns off at the first check.
 
 ### 6. Watch the first cycle
 
@@ -133,20 +138,37 @@ turn it on in the Tapo app and see [Troubleshooting](#troubleshooting).
 
 ## Daily use
 
-| To do this | Run this |
+The tray icon shows the battery percentage. Its colour shows the plug: yellow is on,
+dark blue is off, grey is paused and red means the plug is not responding. Windows may
+hide new icons behind the **^** arrow; drag it next to the clock to keep it visible.
+
+Click the icon to open the window, or right-click it for these actions:
+
+| Action | What it does |
 |---|---|
-| See recent activity | `Get-Content .\battery-plug-guard.log -Tail 20` |
-| Pause | `Stop-ScheduledTask -TaskName BatteryPlugGuard` |
-| Resume | `Start-ScheduledTask -TaskName BatteryPlugGuard` |
-| Uninstall the task | `Unregister-ScheduledTask -TaskName BatteryPlugGuard` |
+| Charge to 80% now | Starts charging without waiting for 30% |
+| Charge to 100% once | For travel; the normal limit returns afterwards |
+| Pause limit | Keeps the charger on, for example while gaming |
+| Quit | Turns the plug on and stops the app |
 
-Pausing leaves the plug as it is. To keep charger power on, for example while gaming,
-pause the task and then turn the plug on in the Tapo app.
+The window has three tabs:
 
-If you move the folder, stop the task first, then run `install_task.ps1` again from
-the new location and start the task.
+- **Status**: battery level, plug state and battery health
+- **Activity**: every switch, connection problem and change you made
+- **Settings**: limits, sleep protection and plug details
 
-Options for `.\.venv\Scripts\python battery_plug_guard.py`:
+The app notifies you if the plug stops responding, or if the battery is at the lower
+limit and not charging. It saves one battery health reading a day to
+`battery-health.csv`.
+
+If you move the folder, quit the app first, then run `install_task.ps1` again from the
+new location. To stop the app from starting at login, run
+`Unregister-ScheduledTask -TaskName BatteryPlugGuard`.
+
+### Without the window
+
+`battery_plug_guard.py` applies the same limits from a terminal, without the app's
+other features. Only one of the two can run at a time.
 
 | Option | What it does |
 |---|---|
@@ -154,11 +176,12 @@ Options for `.\.venv\Scripts\python battery_plug_guard.py`:
 | `--status` | Show the battery level and the last saved plug state |
 | `--once` | Check once and exit |
 | `--on` / `--off` | Switch the plug now |
-| `--live` / `--dry-run` | Override `dry_run` for one run |
+| `--live` / `--dry-run` | Override test mode for one run |
 
 ## Settings
 
-These are in `config.json`. Restart the task after changing them.
+Most of these are in the app's **Settings** tab. The rest are in `config.json`; restart
+the app after editing that file.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -167,14 +190,15 @@ These are in `config.json`. Restart the task after changing them.
 | `off_at` | 80 | Turn the plug off at or above this battery level |
 | `on_at` | 30 | Turn the plug on at or below this battery level |
 | `interval_seconds` | 60 | Time between checks (minimum 15) |
-| `settle_seconds` | 20 | Wait after switching the plug |
+| `settle_seconds` | 20 | Wait after switching the plug (terminal version only) |
+| `protect_below` | 50 | Turn the plug on before sleep or shutdown below this level; 0 turns this off |
 | `backend` | `auto` | `auto`, `kasa` or `plugp100` |
-| `dry_run` | `true` | Log actions without switching the plug |
+| `dry_run` | `true` | Test mode: log actions without switching the plug |
 | `log_level` | `INFO` | Use `DEBUG` for more detail |
 
 ## Troubleshooting
 
-**`cannot reach plug`**
+**The plug is not responding (`cannot reach plug`)**
 
 - Check that the laptop and the plug are on the same Wi-Fi network. Two routers can
   both use `192.168.1.x` addresses, so a similar IP does not prove it.
@@ -185,29 +209,30 @@ These are in `config.json`. Restart the task after changing them.
 **`unsupported encryption type TPAP`**
 
 python-kasa 0.13.0 gives this error on P110 firmware 1.4.3. With `backend` set to
-`auto`, the script falls back to plugp100, which works. The error text also suggests
+`auto`, the app falls back to plugp100, which works. The error text also suggests
 enabling third-party compatibility in the Tapo app; I did not need to.
 
-**The plug never switches, but the log says `[dry-run]`**
+**The plug never switches**
 
-Set `"dry_run": false` in `config.json` and restart the task.
+Check that **Test mode** is off in Settings.
 
 **The plug is off and the laptop is not charging**
 
-This is normal between 80% and 30%. To charge now, pause the task and turn the plug on
-in the Tapo app.
+This is normal between 80% and 30%. Use **Charge to 80% now** to start early.
 
 ## Limitations
 
 > [!IMPORTANT]
 > The plug only switches while the laptop is awake, logged in and on the same network
-> as the plug. If the laptop sleeps, shuts down or changes Wi-Fi while the plug is
-> off, it will not charge until you turn the plug on in the Tapo app.
+> as the plug. Before sleep or shutdown, the app turns the plug on if the battery is
+> below 50%. Windows allows only a moment for this, so it may not always succeed. If
+> the laptop is not charging while it is off, turn the plug on in the Tapo app.
 
+- After the app turns the plug on for sleep or shutdown, the battery can charge to 100%.
 - The laptop runs on battery between 80% and 30%. This uses charge cycles and can
   reduce gaming performance. Raise `on_at` for shallower cycles.
 - Keep `on_at` well above the Windows critical battery level.
-- Pause the task and keep the plug on during BIOS or firmware updates.
+- Pause the limit during BIOS or firmware updates.
 - A plug firmware update can break local control.
 
 This project is not affiliated with TP-Link or HP.
@@ -224,6 +249,7 @@ repository and have their own licenses:
 |---|---|
 | [python-kasa](https://github.com/python-kasa/python-kasa) | GPL-3.0-or-later |
 | [plugp100](https://github.com/petretiandrea/plugp100) | GPL-3.0-only |
+| [PySide6](https://doc.qt.io/qtforpython-6/) | LGPL-3.0, GPL or commercial |
 
 If you share a version with these libraries bundled in, such as an `.exe`, the GPL's
 terms apply to that bundle.
