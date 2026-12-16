@@ -22,17 +22,31 @@ import ctypes
 import json
 import logging
 import logging.handlers
+import os
 import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
-BASE = Path(__file__).resolve().parent
-CONFIG_PATH = BASE / "config.json"
-STATE_PATH = BASE / "state.json"
-LOG_PATH = BASE / "battery-plug-guard.log"
+IS_EXE = bool(getattr(sys, "frozen", False))
+BASE = Path(__file__).resolve().parent  # program files; a temporary folder in the .exe
+
+
+def data_folder() -> Path:
+    """Where settings and logs live: the project folder, or the user's folder for the .exe."""
+    if not IS_EXE:
+        return BASE
+    folder = Path(os.environ["LOCALAPPDATA"]) / "Battery Plug Guard"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+DATA = data_folder()
+CONFIG_PATH = DATA / "config.json"
+STATE_PATH = DATA / "state.json"
+LOG_PATH = DATA / "battery-plug-guard.log"
 
 DEFAULTS = {
     "plug": {

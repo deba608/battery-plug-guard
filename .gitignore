@@ -17,3 +17,7 @@ __pycache__/
 activity.jsonl
 battery-health.csv
 *.tmp
+
+# Build output
+build/
+dist/

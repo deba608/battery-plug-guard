@@ -227,6 +227,37 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(FakeController.on)
         self.assertIsNone(self.engine.game)
 
+    def test_off_stops_charging_until_the_lower_limit(self):
+        self.at(60)
+        self.do("off")
+        self.assertFalse(FakeController.on)
+        self.at(50)
+        self.assertFalse(FakeController.on)
+        self.at(30)
+        self.assertTrue(FakeController.on)
+
+    def test_off_ends_pause_and_full_charge(self):
+        for command in ("pause", "full"):
+            self.at(60)
+            self.do(command)
+            self.do("off")
+            self.assertFalse(FakeController.on, command)
+            self.assertEqual(self.engine.mode, ge.AUTO)
+
+    def test_off_during_a_game_lasts_until_that_game_closes(self):
+        self.use_game()
+        self.programs = {"game.exe"}
+        self.at(60)
+        self.do("off")
+        self.at(60)
+        self.assertFalse(FakeController.on)
+        self.programs = set()
+        self.engine._game_seen -= ge.GAME_GRACE_SECONDS
+        self.at(60)
+        self.programs = {"game.exe"}
+        self.at(60)
+        self.assertTrue(FakeController.on)
+
     def test_removing_the_game_ends_gaming_mode(self):
         self.use_game()
         self.programs = {"game.exe"}

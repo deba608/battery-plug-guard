@@ -23,8 +23,8 @@ from pathlib import Path
 
 import battery_plug_guard as core
 
-ACTIVITY_PATH = core.BASE / "activity.jsonl"
-HEALTH_PATH = core.BASE / "battery-health.csv"
+ACTIVITY_PATH = core.DATA / "activity.jsonl"
+HEALTH_PATH = core.DATA / "battery-health.csv"
 
 AUTO, PAUSED, FULL = "auto", "paused", "full"
 FAILURES_BEFORE_ALERT = 3
@@ -176,6 +176,7 @@ class GuardEngine:
         self._energy: dict | None = None
         self.game: str | None = None  # the running game, while gaming mode is active
         self._game_seen = 0.0
+        self._skip_game = False  # the user turned the charger off during this game
         self._recheck_at: float | None = None  # set after a switch
         self.state.setdefault("cycles_since", time.strftime("%Y-%m-%d"))
 
@@ -241,6 +242,7 @@ class GuardEngine:
         elif self.game and (not wanted or now - self._game_seen >= GAME_GRACE_SECONDS):
             self._event("info", f"{self.game} closed, normal limit is back")
             self.game = None
+            self._skip_game = False
             return True
         return False
 
@@ -258,11 +260,25 @@ class GuardEngine:
 
     async def _do_charge(self) -> None:
         """Start charging now; the normal limit still stops it."""
+        self._skip_game = False
         if self.mode == AUTO and (self.plug_on or self._want_on):
             return self._publish(core.read_battery())
         self._set_mode(AUTO)
         self._want_on = True
-        self._event("user", f"You started charging to {self.cfg['battery']['off_at']}%")
+        self._event("user", f"You turned the charger on to charge to {self.cfg['battery']['off_at']}%")
+        await self.tick()
+
+    async def _do_off(self) -> None:
+        """Stop charging now. Charging starts again at the lower limit."""
+        self._set_mode(AUTO)
+        self._want_on = False
+        self._skip_game = self.game is not None
+        self._event("user", "You turned the charger off")
+        try:
+            if self.plug_on is not False:
+                await self._switch(False, "Plug turned off")
+        except Exception as exc:  # noqa: BLE001 - the check below reports it
+            self.log.error("could not turn the plug off: %r", exc)
         await self.tick()
 
     async def _do_full(self) -> None:
@@ -356,7 +372,7 @@ class GuardEngine:
             self._set_mode(AUTO)
             self._want_on = False
             self._event("info", f"Charge finished at {percent}%, normal limit is back")
-        if self.game and self.mode == AUTO:
+        if self.game and not self._skip_game and self.mode == AUTO:
             return True, f"Plug turned on for {self.game}"
         if self._want_on:
             if self.plug_on:
@@ -458,7 +474,7 @@ class GuardEngine:
             "off_at": int(self.cfg["battery"]["off_at"]),
             "checked": time.time(),
             "health": self._health,
-            "game": self.game,
+            "game": None if self._skip_game else self.game,
             "energy": self._energy,
             "settling": self._recheck_at is not None,
             "rate": float(self.cfg["power"]["rate"] or 0),

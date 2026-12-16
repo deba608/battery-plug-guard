@@ -11,7 +11,7 @@
 ![Python 3](https://img.shields.io/badge/Python-3-173B45)
 ![Tested with Tapo P110](https://img.shields.io/badge/tested_with-Tapo_P110-F5B82E)
 
-[Setup guide](#setup-guide) &nbsp;&nbsp; [Daily use](#daily-use) &nbsp;&nbsp; [Settings](#settings) &nbsp;&nbsp; [Troubleshooting](#troubleshooting) &nbsp;&nbsp; [Limitations](#limitations)
+[Download](https://github.com/deba608/battery-plug-guard/releases/latest) &nbsp;&nbsp; [Setup guide](#setup-guide) &nbsp;&nbsp; [Daily use](#daily-use) &nbsp;&nbsp; [Settings](#settings) &nbsp;&nbsp; [Troubleshooting](#troubleshooting) &nbsp;&nbsp; [Limitations](#limitations)
 
 </div>
 
@@ -56,7 +56,7 @@ restore capacity the battery has already lost.
 
 ## What you need
 
-- A Windows laptop with Python 3
+- A Windows 11 laptop (Windows 10 is untested). Python 3 is only needed to run from source
 - A Tapo smart plug and a Tapo account. The tested model is the Tapo P110 on
   [Amazon](https://www.amazon.in/Tapo-TP-Link-P110-Monitoring-Controller/dp/B0CH3N4D3X?th=1)
   or [Flipkart](https://www.flipkart.com/topo-tapo-p110-smart-plug/p/itmd73f2f2c44525?pid=SSWHQWBPZUQZHTTB&lid=LSTSSWHQWBPZUQZHTTBGRTK6M&marketplace=FLIPKART)
@@ -83,6 +83,18 @@ Other Tapo and Kasa plugs may work but have not been tested.
 
 ### 2. Install
 
+**The easy way:** download `BatteryPlugGuard.exe` from the
+[latest release](https://github.com/deba608/battery-plug-guard/releases/latest) and open
+it. You do not need Python. Keep the file somewhere permanent, not in Downloads.
+
+> [!NOTE]
+> The `.exe` is not signed, so Windows may show "Windows protected your PC". To check
+> your download, compare the result of `Get-FileHash .\BatteryPlugGuard.exe` with the
+> SHA-256 on the release page. Then choose **More info**, **Run anyway**. If you prefer
+> not to run an unsigned file, use the source version below.
+
+**From source:**
+
 ```powershell
 git clone https://github.com/deba608/battery-plug-guard.git
 cd battery-plug-guard
@@ -93,7 +105,7 @@ Copy-Item config.example.json config.json
 
 ### 3. Add your details
 
-Open the app:
+If you use the source version, open the app like this:
 
 ```powershell
 .\.venv\Scripts\pythonw battery_plug_app.py
@@ -107,7 +119,7 @@ plug yet.
 > The password is stored as plain text in `config.json` on your laptop. Git ignores
 > this file; do not share it or commit it.
 
-### 4. Test the plug
+### 4. Test the plug (source version only)
 
 These commands switch the plug for real, even in test mode:
 
@@ -125,8 +137,12 @@ running through this plug.
 In **Settings**, turn off **Test mode** and save. If the battery is already at 80% or
 above, the plug turns off straight away.
 
-To start the app at every login and add a Desktop shortcut, right-click the tray icon,
-choose **Quit**, then run:
+To start it at every login:
+
+- **With the `.exe`:** tick **Start in the tray when I sign in to Windows** in Settings
+  and save.
+- **From source:** right-click the tray icon, choose **Quit**, then run the commands
+  below. They also add a Desktop shortcut.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_task.ps1
@@ -140,15 +156,18 @@ turn it on in the Tapo app and see [Troubleshooting](#troubleshooting).
 
 ## Daily use
 
-The tray icon shows the battery percentage. Its colour shows the plug: yellow is on,
-dark blue is off, grey is paused and red means the plug is not responding. Windows may
+The tray icon is a small battery with the percentage inside. Green means charging, white
+(or black on a light taskbar) means running on battery, grey means paused, and red means
+the battery is low. A red **!** means the plug is not responding. The icon animates when
+charging starts, stops and while it continues; turning off **Animation effects** in
+Windows stops this. Windows may
 hide new icons behind the **^** arrow; drag it next to the clock to keep it visible.
 
 Click the icon to open the window, or right-click it for these actions:
 
 | Action | What it does |
 |---|---|
-| Charge to 80% now | Starts charging without waiting for 30% |
+| Turn charger on / off | Charges to 80% now, or stops charging until the battery reaches 30% |
 | Charge to 100% once | For travel; the normal limit returns afterwards |
 | Pause limit | Keeps the charger on until you resume |
 | Quit | Turns the plug on and stops the app |
@@ -171,7 +190,10 @@ The app notifies you if the plug stops responding, or if the battery is at the l
 limit and not charging. It saves one battery health reading a day to
 `battery-health.csv`.
 
-If you move the folder, quit the app first, then run `install_task.ps1` again from the
+The `.exe` keeps its settings and logs in `%LOCALAPPDATA%\Battery Plug Guard`. To remove
+it, untick the sign-in option, quit the app, then delete the `.exe` and that folder.
+
+If you move the source folder, quit the app first, then run `install_task.ps1` again from the
 new location. To stop the app from starting at login, run
 `Unregister-ScheduledTask -TaskName BatteryPlugGuard`.
 
@@ -252,7 +274,7 @@ Check that **Test mode** is off in Settings.
 
 **The plug is off and the laptop is not charging**
 
-This is normal between 80% and 30%. Use **Charge to 80% now** to start early.
+This is normal between 80% and 30%. Use **Turn charger on** to start early.
 
 ## Limitations
 
@@ -271,13 +293,22 @@ This is normal between 80% and 30%. Use **Charge to 80% now** to start early.
 
 This project is not affiliated with TP-Link or HP.
 
+## Build the .exe
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+```
+
+This creates `dist\BatteryPlugGuard.exe` in a clean environment and checks that it works.
+
 ## License
 
-The code in this repository is released under the [MIT License](LICENSE). You can use,
-change and share it if you keep the copyright notice.
+| What | License | In short |
+|---|---|---|
+| Source code in this repository | [MIT](LICENSE) | Use, change and share it, even commercially, if you keep the copyright notice |
+| `BatteryPlugGuard.exe` | [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html) | Use and share it freely; if you share it or a changed version, offer the source code too |
 
-It uses these libraries, which `pip` installs separately. They are not included in this
-repository and have their own licenses:
+The `.exe` is under the GPL because it includes GPL libraries:
 
 | Library | License |
 |---|---|
@@ -285,5 +316,6 @@ repository and have their own licenses:
 | [plugp100](https://github.com/petretiandrea/plugp100) | GPL-3.0-only |
 | [PySide6](https://doc.qt.io/qtforpython-6/) | LGPL-3.0, GPL or commercial |
 
-If you share a version with these libraries bundled in, such as an `.exe`, the GPL's
-terms apply to that bundle.
+Each release includes `THIRD-PARTY-LICENSES.txt`, with the version, license and source of
+every bundled library. The source of the `.exe` itself is this repository at the
+release's tag.

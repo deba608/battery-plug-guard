@@ -2,25 +2,29 @@
 
     pythonw battery_plug_app.py               open the window
     pythonw battery_plug_app.py --background  start in the tray (used at login)
+    BatteryPlugGuard.exe --self-test FILE     check a build, without switching the plug
 """
 from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import re
 import sys
 import time
+import winreg
 from ctypes import wintypes
 from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractNativeEventFilter, QEvent, QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal,
+    QAbstractNativeEventFilter, QEasingCurve, QEvent, QObject, QPointF, QRectF, Qt, QTimer, QUrl,
+    QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette,
-    QPen, QPixmap,
+    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QLinearGradient, QPainter,
+    QPainterPath, QPalette, QPen, QPixmap, QPolygonF,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -35,11 +39,36 @@ import guard_engine as ge
 
 APP_NAME = "Battery Plug Guard"
 SERVER_NAME = "BatteryPlugGuardApp"
-PETROL, MARIGOLD, GREY, RED = "#173B45", "#F5B82E", "#6B7B80", "#B3261E"
+GREEN, GREY, RED = "#34C759", "#8E8E93", "#FF453A"
 EMAIL_PLACEHOLDERS = ("", "you@example.com", "your-tapo-account-email@example.com")
 
 WM_QUERYENDSESSION, WM_POWERBROADCAST = 0x0011, 0x0218
 PBT_APMSUSPEND, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC = 0x0004, 0x0007, 0x0012
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "BatteryPlugGuard"
+
+
+def starts_at_sign_in() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, RUN_NAME)
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def set_start_at_sign_in(enabled: bool) -> None:
+    """For the .exe. The source version uses install_task.ps1 instead."""
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        if enabled:
+            winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, f'"{sys.executable}" --background')
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_NAME)
+            except FileNotFoundError:
+                pass
 
 
 def is_configured(cfg: dict) -> bool:
@@ -82,35 +111,174 @@ def nice_date(value: str | date) -> str:
     return f"{day.day} {day:%b %Y}"
 
 
+# ---------------------------------------------------------------- drawing ----
+def animations_enabled() -> bool:
+    """Follow the Windows setting Accessibility > Visual effects > Animation effects."""
+    enabled = wintypes.BOOL(True)
+    ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
+    return bool(enabled.value)
+
+
+def taskbar_is_light() -> bool:
+    """The taskbar has its own light or dark setting, separate from app windows."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return bool(winreg.QueryValueEx(key, "SystemUsesLightTheme")[0])
+    except OSError:
+        return False
+
+
+def battery_colour(snap: dict, ink: QColor) -> QColor:
+    """The same meaning everywhere: red needs attention, grey is paused, green is charging."""
+    if snap["error"]:
+        return QColor(RED)
+    if snap["mode"] == ge.PAUSED:
+        return QColor(GREY)
+    if snap["charging"]:
+        return QColor(GREEN)
+    if snap["percent"] is not None and snap["percent"] <= 20:
+        return QColor(RED)
+    return QColor(ink)
+
+
+def bolt_shape(centre: QPointF, height: float) -> QPolygonF:
+    points = ((0.12, -0.5), (-0.32, 0.08), (-0.03, 0.08), (-0.12, 0.5), (0.32, -0.08), (0.03, -0.08))
+    return QPolygonF([QPointF(centre.x() + x * height, centre.y() + y * height) for x, y in points])
+
+
+def blend(a: QColor, b: QColor, amount: float) -> QColor:
+    return QColor.fromRgbF(*(x + (y - x) * amount for x, y in zip(a.getRgbF()[:3], b.getRgbF()[:3])))
+
+
 # ------------------------------------------------------------------- tray ----
-def tray_icon(snap: dict | None) -> QIcon:
-    """The battery percentage on a tile whose colour shows the plug state."""
-    background, text_colour = GREY, "#FFFFFF"
-    if snap:
-        if snap["error"]:
-            background = RED
-        elif snap["mode"] == ge.PAUSED:
-            background = GREY
-        elif snap["plug_on"]:
-            background, text_colour = MARIGOLD, PETROL
-        else:
-            background = PETROL
-    percent = "?" if not snap or snap["percent"] is None else str(snap["percent"])
-    pixmap = QPixmap(64, 64)
+def tray_pixmap(size: int, label: str, level: float, fill: QColor, ink: QColor) -> QPixmap:
+    """One frame of the tray battery. An empty label draws the charging bolt."""
+    pixmap = QPixmap(size, size)
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    painter.setBrush(QColor(background))
     painter.setPen(Qt.NoPen)
-    painter.drawRoundedRect(0, 0, 64, 64, 14, 14)
+    height = round(size * 0.66)
+    nub = max(1.0, size * 0.06)
+    body = QRectF(0, (size - height) // 2, size - nub - max(1.0, size * 0.04), height)
+    shell = QColor(ink)
+    shell.setAlphaF(0.4)
+    painter.setBrush(shell)
+    painter.drawRoundedRect(QRectF(size - nub, body.center().y() - height * 0.18, nub, height * 0.36),
+                            nub / 2, nub / 2)
+    outline = QPainterPath()
+    outline.addRoundedRect(body, height * 0.32, height * 0.32)
+    painter.fillPath(outline, shell)
+    filled = QRectF(body.left(), body.top(), body.width() * max(0.0, min(100.0, level)) / 100, height)
+    painter.save()
+    painter.setClipPath(outline)
+    painter.fillRect(filled, fill)
+    painter.restore()
+
     font = QFont("Segoe UI")
-    font.setPixelSize(30 if len(percent) == 3 else 44)
+    font.setPixelSize(max(7, round(size * (0.44 if len(label) > 2 else 0.58))))
     font.setWeight(QFont.Bold)
     painter.setFont(font)
-    painter.setPen(QColor(text_colour))
-    painter.drawText(QRectF(0, -2, 64, 64), Qt.AlignCenter, percent)
+    metrics = QFontMetricsF(font)
+    start = QPointF(body.center().x() - metrics.horizontalAdvance(label) / 2,
+                    body.center().y() + metrics.capHeight() / 2)
+    on_fill = QColor("#000000") if fill.lightnessF() > 0.45 and fill != QColor(RED) else QColor("#FFFFFF")
+    # One colour for the whole label: splitting it at the fill's edge is unreadable this small.
+    colour = on_fill if level >= 45 else ink
+    if label:
+        digits = QPainterPath()  # drawn as a shape, because text gets colour fringes on a transparent icon
+        digits.addText(start, font, label)
+        painter.fillPath(digits, colour)
+    else:
+        painter.setBrush(colour)
+        painter.drawPolygon(bolt_shape(body.center(), height * 0.86))
     painter.end()
-    return QIcon(pixmap)
+    return pixmap
+
+
+def tray_icon(snap: dict | None, level: float | None = None, bolt: bool = False,
+              fill: QColor | None = None, light: bool | None = None) -> QIcon:
+    ink = QColor("#000000" if (taskbar_is_light() if light is None else light) else "#FFFFFF")
+    percent = snap["percent"] if snap else None
+    if snap and snap["error"]:
+        label = "!"
+    else:
+        label = "" if bolt else "–" if percent is None else str(percent)
+    colour = fill or (battery_colour(snap, ink) if snap else QColor(GREY))
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 40, 48):  # drawn at each size, because scaling blurs the digits
+        icon.addPixmap(tray_pixmap(size, label, (percent or 0) if level is None else level, colour, ink))
+    return icon
+
+
+class TrayBattery(QObject):
+    """Keeps the tray icon current and plays its short animations.
+
+    start   the bolt appears while the battery fills, then settles at its level
+    pulse   while charging, the fill runs up to full and back every few seconds
+    stop    green fades back to the normal colour
+    """
+    LENGTH = {"start": 1.8, "pulse": 1.4, "stop": 0.6}
+    PULSE_EVERY_MS = 8000
+
+    def __init__(self, tray: QSystemTrayIcon):
+        super().__init__(tray)
+        self._tray = tray
+        self._snap: dict | None = None
+        self._kind, self._began = "", 0.0
+        self._frames = QTimer(self)
+        self._frames.setInterval(60)
+        self._frames.timeout.connect(self._draw_frame)
+        self._pulse = QTimer(self)
+        self._pulse.setInterval(self.PULSE_EVERY_MS)
+        self._pulse.timeout.connect(lambda: self._play("pulse"))
+
+    @staticmethod
+    def _is_charging(snap: dict | None) -> bool:
+        return bool(snap and snap["charging"] and not snap["error"])
+
+    def show_state(self, snap: dict) -> None:
+        before, now = self._is_charging(self._snap), self._is_charging(snap)
+        self._snap = snap
+        if now and not before:
+            self._play("start")
+        elif before and not now:
+            self._play("stop")
+        if now and animations_enabled():
+            if not self._pulse.isActive():
+                self._pulse.start()
+        else:
+            self._pulse.stop()
+        if not self._frames.isActive():
+            self._tray.setIcon(tray_icon(snap))
+
+    def _play(self, kind: str) -> None:
+        if not animations_enabled() or (kind == "pulse" and self._frames.isActive()):
+            return
+        self._kind, self._began = kind, time.monotonic()
+        self._frames.start()
+
+    def _draw_frame(self) -> None:
+        progress = (time.monotonic() - self._began) / self.LENGTH[self._kind]
+        if progress >= 1 or self._snap is None:
+            self._frames.stop()
+            self._tray.setIcon(tray_icon(self._snap))
+            return
+        self._tray.setIcon(self.frame(self._snap, self._kind, progress))
+
+    @staticmethod
+    def frame(snap: dict, kind: str, progress: float, light: bool | None = None) -> QIcon:
+        percent = snap["percent"] or 0
+        ease = QEasingCurve(QEasingCurve.InOutCubic).valueForProgress
+        if kind == "start":
+            level = 100 * ease(progress / 0.6) if progress < 0.6 else \
+                100 - (100 - percent) * ease((progress - 0.6) / 0.4)
+            return tray_icon(snap, level=level, bolt=True, light=light)
+        if kind == "pulse":
+            return tray_icon(snap, level=percent + (100 - percent) * math.sin(math.pi * progress), light=light)
+        ink = QColor("#000000" if (taskbar_is_light() if light is None else light) else "#FFFFFF")
+        return tray_icon(snap, fill=blend(QColor(GREEN), battery_colour(snap, ink), ease(progress)), light=light)
 
 
 # ---------------------------------------------------------------- widgets ----
@@ -123,29 +291,66 @@ class BatteryGauge(QWidget):
         super().__init__()
         self.percent: int | None = None
         self.on_at, self.off_at = 30, 80
-        self.charging, self.mode, self.error = False, ge.AUTO, None
+        self._snap: dict | None = None
+        self._level = 0.0    # the drawn level, which glides towards the real one
+        self._glint = -1.0   # position of the charging highlight, or -1 when hidden
+        self._glide = QVariantAnimation(self)
+        self._glide.setDuration(700)
+        self._glide.setEasingCurve(QEasingCurve.OutCubic)
+        self._glide.valueChanged.connect(self._move_level)
+        self._shine = QVariantAnimation(self)
+        self._shine.setDuration(2600)
+        self._shine.setLoopCount(-1)
+        self._shine.setStartValue(0.0)
+        self._shine.setEndValue(1.0)
+        self._shine.valueChanged.connect(self._move_glint)
         self.setFixedHeight(126)
         self.setMinimumWidth(300)
 
     def show_state(self, snap: dict) -> None:
         self.percent = snap["percent"]
         self.on_at, self.off_at = snap["on_at"], snap["off_at"]
-        self.charging = bool(snap.get("charging", snap["plug_on"] and snap["ac"]))
-        self.mode, self.error = snap["mode"], snap["error"]
+        first, self._snap = self._snap is None, snap
+        target = float(self.percent or 0)
+        self._glide.stop()
+        if first or not self.isVisible() or not animations_enabled():
+            self._level = target
+        elif self._level != target:
+            self._glide.setStartValue(self._level)
+            self._glide.setEndValue(target)
+            self._glide.start()
+        self._sync_shine()
         level = "unknown" if self.percent is None else f"{self.percent}%"
         self.setAccessibleName(f"Battery {level}")
         self.update()
 
-    def _fill_colour(self, ink: QColor) -> QColor:
-        if self.error:
-            return QColor("#FF453A")
-        if self.mode == ge.PAUSED:
-            return QColor("#8E8E93")
-        if self.charging:
-            return QColor("#34C759")
-        if self.percent is not None and self.percent <= 20:
-            return QColor("#FF453A")
-        return QColor(ink)
+    def _move_level(self, value: float) -> None:
+        self._level = value
+        self.update()
+
+    def _move_glint(self, value: float) -> None:
+        self._glint = value
+        self.update()
+
+    def _is_charging(self) -> bool:
+        return bool(self._snap and self._snap["charging"] and not self._snap["error"])
+
+    def _sync_shine(self) -> None:
+        """Run the highlight only while charging and on screen."""
+        if self._is_charging() and self.isVisible() and animations_enabled():
+            if self._shine.state() != QVariantAnimation.State.Running:
+                self._shine.start()
+        else:
+            self._shine.stop()
+            self._glint = -1.0
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_shine()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sync_shine()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -170,14 +375,21 @@ class BatteryGauge(QWidget):
         painter.drawRoundedRect(body, body_radius, body_radius)
 
         inner = body.adjusted(8, 8, -8, -8)
-        fill_width = inner.width() * max(0, min(100, self.percent or 0)) / 100.0
+        fill_width = inner.width() * max(0.0, min(100.0, self._level)) / 100.0
         fill_path = QPainterPath()
         if fill_width > 0:
             fill_radius = min(inner.height() * 0.24, fill_width / 2.0)
             fill_path.addRoundedRect(QRectF(inner.left(), inner.top(), fill_width, inner.height()),
                                      fill_radius, fill_radius)
-            fill = self._fill_colour(ink)
+            fill = battery_colour(self._snap, ink) if self._snap else QColor(ink)
             painter.fillPath(fill_path, fill)
+            if self._glint >= 0:
+                band = inner.width() * 0.28
+                x = inner.left() - band + (fill_width + band) * min(1.0, self._glint / 0.6)
+                glow = QLinearGradient(x, 0, x + band, 0)
+                for stop, alpha in ((0.0, 0), (0.5, 110), (1.0, 0)):
+                    glow.setColorAt(stop, QColor(255, 255, 255, alpha))
+                painter.fillPath(fill_path, glow)
 
         # Percentage sits inside the battery; where the fill passes behind it, the digits invert.
         font = QFont("Segoe UI")
@@ -186,16 +398,27 @@ class BatteryGauge(QWidget):
         painter.setFont(font)
         metrics = QFontMetricsF(font)
         digits = "–" if self.percent is None else str(self.percent)
-        baseline = QPointF(body.center().x() - metrics.horizontalAdvance(digits) / 2.0,
-                           body.center().y() + metrics.capHeight() / 2.0)
-        painter.setPen(ink)
-        painter.drawText(baseline, digits)
+        bolt_height = 34.0
+        bolt_room = bolt_height * 0.64 + 8 if self._is_charging() else 0.0
+        left = body.center().x() - (metrics.horizontalAdvance(digits) + bolt_room) / 2.0
+        baseline = QPointF(left, body.center().y() + metrics.capHeight() / 2.0)
+        bolt = bolt_shape(QPointF(left + metrics.horizontalAdvance(digits) + 8 + bolt_height * 0.32,
+                                  body.center().y()), bolt_height)
+
+        def draw_label(colour: QColor) -> None:
+            painter.setPen(colour)
+            painter.drawText(baseline, digits)
+            if bolt_room:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(colour)
+                painter.drawPolygon(bolt)
+
+        draw_label(ink)
         if fill_width > 0:
             on_fill = QColor(window) if fill == ink else QColor("#0A0A0A")
             painter.save()
             painter.setClipPath(fill_path)
-            painter.setPen(on_fill)
-            painter.drawText(baseline, digits)
+            draw_label(on_fill)
             painter.restore()
 
         # The charging limits stay visible as quiet ticks below the battery.
@@ -247,7 +470,8 @@ class StatusTab(QWidget):
         self.charge = QPushButton()
         self.full = QPushButton("Charge to 100% once")
         self.pause = QPushButton()
-        self.charge.clicked.connect(lambda: command("charge"))
+        self.charge.clicked.connect(
+            lambda: command("off" if self._snap and self._snap["plug_on"] else "charge"))
         self.full.clicked.connect(lambda: command("full"))
         self.pause.clicked.connect(
             lambda: command("pause" if self._snap and self._snap["mode"] == ge.AUTO else "resume"))
@@ -256,7 +480,7 @@ class StatusTab(QWidget):
             button.setEnabled(False)
             buttons.addWidget(button)
         self.refresh.setEnabled(False)
-        self.charge.setText("Charge now")
+        self.charge.setText("Turn charger on")
         self.pause.setText("Pause limit")
 
         layout = QVBoxLayout(self)
@@ -298,10 +522,19 @@ class StatusTab(QWidget):
         if snap["health"]:
             full, design = snap["health"]
             self.health.setText(f"{full / design:.0%} ({full:,} of {design:,} mWh)")
-        self.charge.setText(f"Charge to {snap['off_at']}% now")
-        self.charge.setEnabled(
-            configured and snap["mode"] == ge.AUTO and not snap["plug_on"]
-            and (snap["percent"] or 0) < snap["off_at"])
+        percent = snap["percent"] or 0
+        if snap["plug_on"]:
+            self.charge.setText("Turn charger off")
+            allowed = percent > snap["on_at"]
+            hint = (f"Stops charging now. Charging starts again at {snap['on_at']}%." if allowed
+                    else f"The battery is at or below {snap['on_at']}%, so it needs to charge.")
+        else:
+            self.charge.setText("Turn charger on")
+            allowed = percent < snap["off_at"]
+            hint = (f"Charges to {snap['off_at']}% now." if allowed
+                    else f"The battery is already at {snap['off_at']}% or more. Use Charge to 100% once.")
+        self.charge.setEnabled(configured and not snap["error"] and allowed)
+        self.charge.setToolTip(hint)
         self.full.setEnabled(configured and snap["mode"] != ge.FULL)
         self.pause.setEnabled(configured)
         self.pause.setText("Pause limit" if snap["mode"] == ge.AUTO else "Resume limit")
@@ -627,10 +860,13 @@ class SettingsTab(QWidget):
         form.addRow("Tapo email", self.email)
         form.addRow("Tapo password", self.password)
         form.addRow("", show)
-        note = QLabel("Your password is stored as plain text in config.json on this laptop.")
+        note = QLabel(f"Your password is stored as plain text on this laptop, in {core.CONFIG_PATH.name}.")
         note.setWordWrap(True)
         form.addRow("", note)
         form.addRow(self.dry_run)
+        self.sign_in = QCheckBox("Start in the tray when I sign in to Windows")
+        if core.IS_EXE:
+            form.addRow(self.sign_in)
 
         self.result = QLabel()
         self.result.setWordWrap(True)
@@ -646,6 +882,7 @@ class SettingsTab(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(page)
         footer.setContentsMargins(24, 8, 24, 20)
         layout = QVBoxLayout(self)
@@ -696,6 +933,8 @@ class SettingsTab(QWidget):
         self.email.setText(cfg["plug"]["username"] if configured else "")
         self.password.setText(cfg["plug"]["password"] if configured else "")
         self.dry_run.setChecked(bool(cfg["dry_run"]))
+        if core.IS_EXE:
+            self.sign_in.setChecked(starts_at_sign_in())
         self.games.clear()
         self.games.addItems([str(app) for app in cfg["gaming"]["apps"]])
         self.rate.setPrefix(str(cfg["power"]["currency"]))
@@ -732,6 +971,8 @@ class SettingsTab(QWidget):
         try:
             temporary.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
             os.replace(temporary, core.CONFIG_PATH)
+            if core.IS_EXE:
+                set_start_at_sign_in(self.sign_in.isChecked())
         except OSError as exc:
             self.result.setText(f"Couldn't save the settings: {exc.strerror}.")
             return
@@ -796,7 +1037,7 @@ class MainWindow(QMainWindow):
         self._snap: dict | None = None
         self._told_about_tray = False
         self.setWindowTitle(f"{APP_NAME} {core.__version__}")
-        self.resize(580, 560)
+        self.resize(600, 560)
 
         self.status = StatusTab(self.command)
         self.power = PowerTab()
@@ -814,13 +1055,14 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
 
         self.tray = QSystemTrayIcon(tray_icon(None), self)
+        self.tray_battery = TrayBattery(self.tray)
         self.tray.setToolTip(APP_NAME)
         menu = QMenu(self)
         self.summary = menu.addAction("Checking…")
         self.summary.setEnabled(False)
         menu.addSeparator()
         menu.addAction("Open", self.open)
-        self.charge_action: QAction = menu.addAction("Charge now", lambda: self.command("charge"))
+        self.charge_action: QAction = menu.addAction("Turn charger on", self.status.charge.click)
         self.full_action: QAction = menu.addAction("Charge to 100% once", lambda: self.command("full"))
         self.pause_action: QAction = menu.addAction("Pause limit", self.status.pause.click)
         menu.addAction("Settings", lambda: self.open(self.settings))
@@ -839,7 +1081,7 @@ class MainWindow(QMainWindow):
         self._sync_actions()
 
     def command(self, name: str) -> None:
-        if name in ("charge", "full", "pause", "resume"):
+        if name in ("charge", "off", "full", "pause", "resume"):
             self.status.wait_for_engine()
             self._sync_actions()
         self.engine.call(name)
@@ -850,7 +1092,7 @@ class MainWindow(QMainWindow):
         self.status.show_state(snap, configured)
         self.power.show_state(snap)
         self.health.show_state(snap)
-        self.tray.setIcon(tray_icon(snap))
+        self.tray_battery.show_state(snap)
         text = status_text(snap) if configured else "Add your plug's details in Settings."
         percent = "?" if snap["percent"] is None else snap["percent"]
         self.tray.setToolTip(f"Battery {percent}%. {text}"[:127])
@@ -909,6 +1151,59 @@ def show_running_app() -> bool:
     return True
 
 
+def self_test(report: Path) -> int:
+    """Check that a build has everything it needs. Reads the plug but never switches it."""
+    import asyncio
+    import logging
+    import traceback
+
+    lines, ok = [f"version {core.__version__}", f"data folder {core.DATA}"], True
+    logger = logging.getLogger("self-test")
+    logger.addHandler(logging.NullHandler())
+
+    def check(name, action):
+        nonlocal ok
+        try:
+            lines.append(f"ok    {name}: {action()}")
+        except Exception:  # noqa: BLE001 - report every failure
+            ok = False
+            lines.append(f"FAIL  {name}: {traceback.format_exc()}")
+
+    async def read_plug(backend):
+        plug = core.load_config(core.CONFIG_PATH)["plug"]
+        controller = core.PlugController({**plug, "backend": backend}, logger, False)
+        try:
+            return f"on={await controller.state()} energy={controller.energy()}"
+        finally:
+            await controller.reset()
+
+    def libraries():
+        import kasa
+        from plugp100.components.energy import EnergyComponent  # noqa: F401
+        from plugp100.devices.factory import connect  # noqa: F401
+        return f"python-kasa {kasa.__version__}"
+
+    def window():
+        icon = QIcon(str(core.BASE / "assets" / "logo.ico"))
+        engine = ge.GuardEngine(lambda _: None, lambda _: None, lambda *_: None, logger)
+        shown = MainWindow(engine, Bridge())
+        shown.tray.hide()
+        picture = report.with_suffix(".png")
+        shown.tabs.setCurrentWidget(shown.settings)
+        shown.grab().save(str(picture))
+        return f"icon={not icon.isNull()} picture={picture.exists()}"
+
+    check("battery", core.read_battery)
+    check("battery health", ge.read_health)
+    check("running programs", lambda: len(ge.running_programs()))
+    check("plug libraries", libraries)
+    check("window", window)
+    if is_configured(core.load_config(core.CONFIG_PATH)):
+        check("plug", lambda: asyncio.run(read_plug("auto")))
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 0 if ok else 1
+
+
 def main() -> int:
     background = "--background" in sys.argv[1:]
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("deba608.BatteryPlugGuard")
@@ -916,6 +1211,8 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(QIcon(str(core.BASE / "assets" / "logo.ico")))
     app.setQuitOnLastWindowClosed(False)
+    if "--self-test" in sys.argv[1:-1]:
+        return self_test(Path(sys.argv[sys.argv.index("--self-test") + 1]).resolve())
 
     if not core.acquire_single_instance():
         if not background and not show_running_app():
@@ -938,6 +1235,8 @@ def main() -> int:
     engine.start()
     power_events = PowerEvents(engine, logger)
     app.installNativeEventFilter(power_events)
+    if core.IS_EXE and starts_at_sign_in():
+        set_start_at_sign_in(True)  # keep the path right if the .exe was moved
     if not background:
         window.open()
     return app.exec()
