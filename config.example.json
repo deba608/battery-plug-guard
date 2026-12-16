@@ -10,7 +10,8 @@
     "off_at": 80,
     "on_at": 30,
     "interval_seconds": 60,
-    "settle_seconds": 20
+    "settle_seconds": 20,
+    "protect_below": 50
   },
   "dry_run": true,
   "log_level": "INFO"

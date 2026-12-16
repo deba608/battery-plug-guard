@@ -12,3 +12,8 @@ battery-80-alert.ps1
 # Python
 .venv/
 __pycache__/
+
+# App data
+activity.jsonl
+battery-health.csv
+*.tmp

@@ -45,6 +45,7 @@ DEFAULTS = {
         "on_at": 30,
         "interval_seconds": 60,
         "settle_seconds": 20,
+        "protect_below": 50,
     },
     "dry_run": True,
     "log_level": "INFO",
@@ -108,6 +109,24 @@ def load_state() -> dict:
 
 def save_state(state: dict) -> None:
     STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+_instance_mutex = None
+
+
+def acquire_single_instance() -> bool:
+    """Return False if another process is already controlling the plug."""
+    global _instance_mutex
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    handle = kernel32.CreateMutexW(None, False, "Local\\BatteryPlugGuard")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle(handle)
+        return False
+    _instance_mutex = handle  # held until the process exits
+    return True
 
 
 def setup_logging(level: str) -> logging.Logger:
@@ -265,7 +284,9 @@ class PlugController:
     async def reset(self) -> None:
         """Drop the cached connection so the next call reconnects."""
         device, self._device = self._device, None
-        disconnect = getattr(device, "disconnect", None)
+        disconnect = getattr(device, "disconnect", None)  # python-kasa
+        if disconnect is None:  # plugp100
+            disconnect = getattr(getattr(device, "client", None), "close", None)
         if callable(disconnect):
             try:
                 await asyncio.wait_for(disconnect(), timeout=5)
@@ -355,6 +376,10 @@ def main(argv=None) -> int:
         logger.info("battery: %s%% | ac=%s | charging=%s", battery["percent"], battery["ac"], battery["charging"])
         logger.info("saved plug state: %s | dry_run=%s", "ON" if state.get("plug_on", True) else "OFF", dry_run)
         return 0
+
+    if not (args.on or args.off or args.once) and not acquire_single_instance():
+        logger.error("Battery Plug Guard is already running")
+        return 1
 
     async def runner():
         try:

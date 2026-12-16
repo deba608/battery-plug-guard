@@ -1,0 +1,205 @@
+"""Engine tests with a simulated plug and battery. Run: python -m unittest discover tests"""
+import asyncio
+import json
+import logging
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import battery_plug_guard as core  # noqa: E402
+import guard_engine as ge  # noqa: E402
+
+LOG = logging.getLogger("test")
+LOG.addHandler(logging.NullHandler())
+LOG.propagate = False
+
+
+class FakeController:
+    on = True
+    broken = False
+    switches = 0
+
+    def __init__(self, cfg, logger, dry_run):
+        self.dry_run = dry_run
+
+    async def state(self):
+        if FakeController.broken:
+            raise core.PlugError("cannot reach plug")
+        return None if self.dry_run else FakeController.on
+
+    async def set_state(self, on):
+        if FakeController.broken:
+            raise core.PlugError("cannot reach plug")
+        if not self.dry_run:
+            FakeController.on = on
+            FakeController.switches += 1
+
+    async def reset(self):
+        pass
+
+
+class EngineTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        for module, name, value in (
+            (core, "CONFIG_PATH", base / "config.json"),
+            (core, "STATE_PATH", base / "state.json"),
+            (ge, "ACTIVITY_PATH", base / "activity.jsonl"),
+            (ge, "HEALTH_PATH", base / "health.csv"),
+            (core, "read_battery", lambda: dict(self.battery)),
+        ):
+            original = getattr(module, name)
+            self.addCleanup(setattr, module, name, original)
+            setattr(module, name, value)
+        FakeController.on, FakeController.broken, FakeController.switches = True, False, 0
+        self.battery = {"percent": 60, "ac": True, "charging": True}
+        self.alerts, self.events, self.snapshots = [], [], []
+        self.write_config()
+        self.engine = self.make()
+
+    def write_config(self, dry_run=False):
+        core.CONFIG_PATH.write_text(json.dumps({"dry_run": dry_run}), encoding="utf-8")
+
+    def make(self):
+        return ge.GuardEngine(
+            self.snapshots.append, self.events.append,
+            lambda title, text: self.alerts.append(title), LOG, FakeController,
+        )
+
+    def at(self, percent, ac=None, charging=None):
+        ac = FakeController.on if ac is None else ac
+        self.battery = {"percent": percent, "ac": ac, "charging": ac if charging is None else charging}
+        asyncio.run(self.engine.tick())
+
+    def do(self, command):
+        asyncio.run(getattr(self.engine, f"_do_{command}")())
+
+    def test_limits(self):
+        for percent, expected in ((79, True), (80, False), (31, False), (30, True), (79, True), (80, False)):
+            self.at(percent)
+            self.assertIs(FakeController.on, expected, percent)
+
+    def test_charge_now_stops_at_limit(self):
+        self.at(80)
+        self.at(60)
+        self.do("charge")
+        self.assertTrue(FakeController.on)
+        self.at(79)
+        self.assertTrue(FakeController.on)
+        self.at(80)
+        self.assertFalse(FakeController.on)
+
+    def test_charge_now_above_limit_does_nothing(self):
+        self.at(90)
+        self.do("charge")
+        self.assertFalse(FakeController.on)
+        self.at(50)
+        self.assertFalse(FakeController.on)
+
+    def test_full_charge_once_then_limit_returns(self):
+        self.at(85)
+        self.assertFalse(FakeController.on)
+        self.do("full")
+        self.at(99)
+        self.assertTrue(FakeController.on)
+        self.at(100)
+        self.assertFalse(FakeController.on)
+        self.assertEqual(self.engine.mode, ge.AUTO)
+
+    def test_full_charge_ends_if_battery_stops_below_100(self):
+        self.do("full")
+        for _ in range(3):
+            self.at(98, ac=True, charging=False)
+        self.assertEqual(self.engine.mode, ge.AUTO)
+        self.assertFalse(FakeController.on)
+
+    def test_pause_keeps_power_on_and_survives_restart(self):
+        self.at(85)
+        self.do("pause")
+        self.at(100)
+        self.assertTrue(FakeController.on)
+        self.engine = self.make()
+        self.at(100)
+        self.assertTrue(FakeController.on)
+        self.do("resume")
+        self.assertFalse(FakeController.on)
+
+    def test_pause_retries_until_plug_answers(self):
+        self.at(85)
+        FakeController.broken = True
+        self.do("pause")
+        FakeController.broken = False
+        self.at(85)
+        self.assertTrue(FakeController.on)
+
+    def test_protect_before_sleep(self):
+        self.at(80)
+        self.at(55)
+        self.do("protect")
+        self.assertFalse(FakeController.on)
+        self.at(45)
+        self.do("protect")
+        self.assertTrue(FakeController.on)
+
+    def test_quit_turns_plug_on(self):
+        self.at(80)
+
+        async def quit_engine():
+            self.engine._stopped = asyncio.Event()
+            await self.engine._do_quit()
+
+        asyncio.run(quit_engine())
+        self.assertTrue(FakeController.on)
+
+    def test_one_alert_per_outage(self):
+        FakeController.broken = True
+        for _ in range(6):
+            self.at(60, ac=False)
+        self.assertEqual(self.alerts, ["Plug not responding"])
+        self.assertTrue(self.snapshots[-1]["error"])
+        FakeController.broken = False
+        self.at(60)
+        self.assertIsNone(self.snapshots[-1]["error"])
+        self.assertIn("restored", self.events[-1]["text"])
+
+    def test_low_battery_alert_repeats_every_five_percent(self):
+        self.at(30, ac=False)
+        for percent in (30, 29, 26, 25, 24):
+            self.at(percent, ac=False)
+        self.assertEqual(self.alerts, ["Battery not charging"] * 2)
+
+    def test_notices_outside_switch(self):
+        self.at(60)
+        FakeController.on = False
+        self.at(60)
+        self.assertIn("outside this app", self.events[-1]["text"])
+
+    def test_test_mode_never_switches(self):
+        self.write_config(dry_run=True)
+        self.engine = self.make()
+        self.at(85)
+        self.assertEqual(FakeController.switches, 0)
+        self.assertIn("test mode", self.events[-1]["text"])
+
+    def test_health(self):
+        xml = ('<BatteryReport xmlns="urn:x"><Batteries><Battery><DesignCapacity>70070</DesignCapacity>'
+               "<FullChargeCapacity>58240</FullChargeCapacity></Battery></Batteries></BatteryReport>")
+        self.assertEqual(ge.parse_health(xml), (58240, 70070))
+        ge.record_health(58240, 70070)
+        ge.record_health(58240, 70070)
+        self.assertEqual(len(ge.HEALTH_PATH.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_activity_skips_damaged_lines(self):
+        self.at(80)
+        with ge.ACTIVITY_PATH.open("a", encoding="utf-8") as handle:
+            handle.write('{"time": "20')
+        self.assertEqual(len(ge.load_events()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
