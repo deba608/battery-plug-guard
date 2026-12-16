@@ -1,4 +1,4 @@
-"""Battery Plug Guard desktop app: tray icon, status, activity and settings.
+"""Battery Plug Guard desktop app: tray icon, status, power, health, activity and settings.
 
     pythonw battery_plug_app.py               open the window
     pythonw battery_plug_app.py --background  start in the tray (used at login)
@@ -12,17 +12,22 @@ import re
 import sys
 import time
 from ctypes import wintypes
+from datetime import date
+from pathlib import Path
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QAbstractNativeEventFilter, QEvent, QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import (
-    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen,
-    QPixmap,
+    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette,
+    QPen, QPixmap,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox, QSystemTrayIcon,
-    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QScrollArea, QSpinBox, QSystemTrayIcon, QTableWidget, QTableWidgetItem, QTabWidget,
+    QToolTip, QVBoxLayout, QWidget,
 )
 
 import battery_plug_guard as core
@@ -48,7 +53,9 @@ def status_text(snap: dict) -> str:
         text = "Limit paused. The battery can charge to 100%."
     elif snap["mode"] == ge.FULL:
         text = f"Charging to 100% once. The {snap['off_at']}% limit returns after that."
-    elif snap["plug_on"] and not snap["ac"]:
+    elif snap["game"] and snap["plug_on"]:
+        text = f"Gaming mode for {snap['game']}. The charger stays on until you close it."
+    elif snap["plug_on"] and not snap["ac"] and not snap["settling"]:
         text = "The plug is on, but the laptop isn't getting power. Check the charger."
     elif snap["plug_on"]:
         text = f"Charging. Stops at {snap['off_at']}%."
@@ -63,6 +70,16 @@ def ago(seconds: float) -> str:
         return f"{seconds} seconds ago"
     minutes = seconds // 60
     return "1 minute ago" if minutes == 1 else f"{minutes} minutes ago"
+
+
+def watts_text(snap: dict) -> str:
+    watts = snap["energy"] and snap["energy"]["watts"]
+    return "–" if watts is None else f"{watts:.0f} W"
+
+
+def nice_date(value: str | date) -> str:
+    day = date.fromisoformat(value) if isinstance(value, str) else value
+    return f"{day.day} {day:%b %Y}"
 
 
 # ------------------------------------------------------------------- tray ----
@@ -210,15 +227,15 @@ class StatusTab(QWidget):
         font.setPointSizeF(font.pointSizeF() * 1.15)
         self.message.setFont(font)
 
-        self.plug, self.power, self.health, self.checked = (QLabel("–") for _ in range(4))
+        self.plug, self.power, self.watts, self.health, self.checked = (QLabel("–") for _ in range(5))
         self.refresh = QPushButton("Refresh")
         self.refresh.setToolTip("Check the laptop battery and smart plug now")
         self.refresh.clicked.connect(self.refresh_now)
         details = QFormLayout()
         details.setHorizontalSpacing(28)
         details.setVerticalSpacing(10)
-        for name, value in (("Plug", self.plug), ("Charger power", self.power),
-                            ("Battery health", self.health)):
+        for name, value in (("Plug", self.plug), ("Charger", self.power),
+                            ("Power use", self.watts), ("Battery health", self.health)):
             details.addRow(name, value)
         last_check = QHBoxLayout()
         last_check.setSpacing(10)
@@ -277,6 +294,7 @@ class StatusTab(QWidget):
         else:
             self.plug.setText("On" if snap["plug_on"] else "Off")
         self.power.setText("Connected" if snap["ac"] else "Not connected")
+        self.watts.setText(watts_text(snap))
         if snap["health"]:
             full, design = snap["health"]
             self.health.setText(f"{full / design:.0%} ({full:,} of {design:,} mWh)")
@@ -289,9 +307,211 @@ class StatusTab(QWidget):
         self.pause.setText("Pause limit" if snap["mode"] == ge.AUTO else "Resume limit")
         self._refresh_age()
 
+    def wait_for_engine(self) -> None:
+        """Block repeat clicks until the engine reports back."""
+        for button in (self.charge, self.full, self.pause):
+            button.setEnabled(False)
+
     def _refresh_age(self) -> None:
         if self._snap:
             self.checked.setText(ago(time.time() - self._snap["checked"]))
+
+
+def big_label(text: str = "–") -> QLabel:
+    label = QLabel(text)
+    font = label.font()
+    font.setPixelSize(40)
+    font.setWeight(QFont.DemiBold)
+    label.setFont(font)
+    return label
+
+
+class PowerTab(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.now = big_label()
+        self.caption = QLabel("Waiting for the plug…")
+        self.caption.setWordWrap(True)
+        self.table = QTableWidget(2, 2)
+        self.table.setHorizontalHeaderLabels(["Units (kWh)", "Cost"])
+        self.table.setVerticalHeaderLabels(["Today", "This month"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.verticalHeader().setMinimumWidth(110)
+        self.table.setShowGrid(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setFixedHeight(114)
+        for row in range(2):
+            for column in range(2):
+                item = QTableWidgetItem("–")
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.table.setItem(row, column, item)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.addWidget(self.now)
+        layout.addWidget(self.caption)
+        layout.addSpacing(16)
+        layout.addWidget(self.table)
+        layout.addSpacing(8)
+        layout.addWidget(self.note)
+        layout.addStretch()
+
+    def show_state(self, snap: dict) -> None:
+        energy, rate = snap["energy"], snap["rate"]
+        if energy:
+            self.now.setText(watts_text(snap))
+            self.caption.setText("Charger power right now")
+        else:
+            self.now.setText("–")
+            self.caption.setText(
+                "Can't reach the plug, so there are no readings right now." if snap["error"]
+                else "No power readings in test mode." if snap["dry_run"]
+                else "This plug doesn't report its power use.")
+        for row, key in enumerate(("today_wh", "month_wh")):
+            units = energy[key] / 1000 if energy else None
+            self.table.item(row, 0).setText("–" if units is None else f"{units:.2f}")
+            self.table.item(row, 1).setText(
+                "–" if units is None or not rate else f"{snap['currency']}{units * rate:,.2f}")
+        source = "Measured by the plug. Counts only what is plugged into it."
+        self.note.setText(
+            f"{source} Cost uses {snap['currency']}{rate:,.2f} per unit." if rate
+            else f"{source} To see the cost, add your electricity rate in Settings.")
+
+
+class HealthChart(QWidget):
+    """Battery health over time. Days are spaced by date, so gaps stay visible."""
+
+    def __init__(self):
+        super().__init__()
+        self.points: list[tuple[date, float]] = []
+        self._hover: int | None = None
+        self.setMinimumHeight(190)
+        self.setMouseTracking(True)
+
+    def show_points(self, points: list[tuple[date, float]]) -> None:
+        self.points = points
+        self._hover = None
+        if points:
+            self.setAccessibleName(
+                f"Battery health from {points[0][1]:.0f}% on {nice_date(points[0][0])} "
+                f"to {points[-1][1]:.0f}% on {nice_date(points[-1][0])}")
+        self.update()
+
+    def _area(self) -> QRectF:
+        return QRectF(44, 10, self.width() - 60, self.height() - 40)
+
+    def _bounds(self) -> tuple[int, int]:
+        low = int(min(value for _, value in self.points) // 10 * 10)
+        high = max(100, int(-(-max(value for _, value in self.points) // 10) * 10))
+        return max(0, min(low, high - 20)), high
+
+    def _positions(self) -> list[QPointF]:
+        area, (low, high) = self._area(), self._bounds()
+        first = self.points[0][0]
+        days = max(1, (self.points[-1][0] - first).days)
+        return [QPointF(area.left() + area.width() * (day - first).days / days,
+                        area.bottom() - area.height() * (value - low) / (high - low))
+                for day, value in self.points]
+
+    def paintEvent(self, _event) -> None:
+        if len(self.points) < 2:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        ink = self.palette().windowText().color()
+        grid, quiet = QColor(ink), QColor(ink)
+        grid.setAlphaF(0.15)
+        quiet.setAlphaF(0.75)
+        area, (low, high) = self._area(), self._bounds()
+        step = 10 if high - low <= 50 else 20
+        for level in range(low, high + 1, step):
+            y = area.bottom() - area.height() * (level - low) / (high - low)
+            painter.setPen(QPen(grid, 1))
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+            painter.setPen(quiet)
+            painter.drawText(QRectF(0, y - 10, 36, 20), Qt.AlignRight | Qt.AlignVCenter, f"{level}%")
+        below = QRectF(area.left(), area.bottom() + 8, area.width(), 20)
+        painter.drawText(below, Qt.AlignLeft | Qt.AlignTop, nice_date(self.points[0][0]))
+        painter.drawText(below, Qt.AlignRight | Qt.AlignTop, nice_date(self.points[-1][0]))
+
+        line = self.palette().color(QPalette.Accent)
+        positions = self._positions()
+        painter.setPen(QPen(line, 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline(positions)
+        marked = positions[-1] if self._hover is None else positions[self._hover]
+        painter.setPen(QPen(self.palette().window().color(), 2))
+        painter.setBrush(line)
+        painter.drawEllipse(marked, 5, 5)
+
+    def mouseMoveEvent(self, event) -> None:
+        if len(self.points) < 2:
+            return
+        x = event.position().x()
+        positions = self._positions()
+        self._hover = min(range(len(positions)), key=lambda i: abs(positions[i].x() - x))
+        day, value = self.points[self._hover]
+        QToolTip.showText(event.globalPosition().toPoint(), f"{nice_date(day)}: {value:.1f}%", self)
+        self.update()
+
+    def leaveEvent(self, _event) -> None:
+        self._hover = None
+        self.update()
+
+
+class HealthTab(QWidget):
+    def __init__(self):
+        super().__init__()
+        self._shown = None
+        self.now = big_label()
+        self.caption = QLabel("Reading the battery…")
+        self.chart = HealthChart()
+        self.waiting = QLabel()
+        self.waiting.setWordWrap(True)
+        self.cycles = QLabel("–")
+        details = QFormLayout()
+        details.setHorizontalSpacing(28)
+        details.addRow("Estimated cycles", self.cycles)
+        note = QLabel("Windows estimates health, so it can move by several percent from day to day. "
+                      "Watch the trend over months. One cycle is 100% of battery use, added up.")
+        note.setWordWrap(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.addWidget(self.now)
+        layout.addWidget(self.caption)
+        layout.addSpacing(12)
+        layout.addWidget(self.chart, 1)
+        layout.addWidget(self.waiting)
+        layout.addSpacing(8)
+        layout.addLayout(details)
+        layout.addWidget(note)
+        layout.addStretch()
+        self.chart.hide()
+
+    def show_state(self, snap: dict) -> None:
+        self.cycles.setText(f"{snap['cycles']:.1f} since {nice_date(snap['cycles_since'])}")
+        if not snap["health"]:
+            return
+        full, design = snap["health"]
+        key = (snap["health"], date.today())
+        if key == self._shown:
+            return
+        self._shown = key
+        self.now.setText(f"{full / design:.0%}")
+        self.caption.setText(f"Holds {full:,} of its original {design:,} mWh")
+        rows = ge.load_health()
+        self.chart.show_points([(date.fromisoformat(day), 100 * f / d) for day, f, d in rows])
+        self.chart.setVisible(len(rows) > 1)
+        self.waiting.setVisible(len(rows) < 14)
+        self.waiting.setText(
+            "The chart appears after a second day of readings." if len(rows) < 2
+            else f"{len(rows)} days recorded so far. The trend becomes useful after a few weeks.")
 
 
 class ActivityTab(QWidget):
@@ -370,6 +590,28 @@ class SettingsTab(QWidget):
         show = QCheckBox("Show password")
         show.toggled.connect(
             lambda on: self.password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        self.games = QListWidget()
+        self.games.setFixedHeight(84)
+        self.games.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        add_game = QPushButton("Add game…")
+        add_game.clicked.connect(self.add_games)
+        self.remove_game = QPushButton("Remove")
+        self.remove_game.setEnabled(False)
+        self.remove_game.clicked.connect(self.remove_games)
+        self.games.itemSelectionChanged.connect(
+            lambda: self.remove_game.setEnabled(bool(self.games.selectedItems())))
+        game_buttons = QVBoxLayout()
+        game_buttons.addWidget(add_game)
+        game_buttons.addWidget(self.remove_game)
+        game_buttons.addStretch()
+        game_row = QHBoxLayout()
+        game_row.addWidget(self.games, 1)
+        game_row.addLayout(game_buttons)
+        self.rate = QDoubleSpinBox()
+        self.rate.setRange(0, 1000)
+        self.rate.setDecimals(2)
+        self.rate.setMaximumWidth(140)
+        self.rate.setSpecialValueText("Not set")
         self.dry_run = QCheckBox("Test mode: record what would happen without switching the plug")
 
         form = QFormLayout()
@@ -378,6 +620,8 @@ class SettingsTab(QWidget):
         form.addRow("Stop charging at", self.off_at)
         form.addRow("Start charging at", self.on_at)
         form.addRow(protect_row)
+        form.addRow("Keep charging while\nthese games run", game_row)
+        form.addRow("Electricity rate per unit", self.rate)
         form.addRow("Plug IP address", self.host)
         form.addRow("Plug MAC address", self.mac)
         form.addRow("Tapo email", self.email)
@@ -396,12 +640,47 @@ class SettingsTab(QWidget):
         footer.addWidget(save)
         footer.addWidget(self.result, 1)
 
+        page = QWidget()
+        form.setContentsMargins(24, 20, 24, 12)
+        page.setLayout(form)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(page)
+        footer.setContentsMargins(24, 8, 24, 20)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.addLayout(form)
-        layout.addStretch()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(scroll, 1)
         layout.addLayout(footer)
+        # The wheel should scroll the page, not change a limit the pointer passes over.
+        for box in (self.off_at, self.on_at, self.protect, self.rate):
+            box.setFocusPolicy(Qt.StrongFocus)
+            box.installEventFilter(self)
         self.load()
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Wheel and not watched.hasFocus():
+            event.ignore()
+            return True
+        return super().eventFilter(watched, event)
+
+    def add_games(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Choose your games", "", "Programs (*.exe)")
+        have = {name.lower() for name in self._game_names()}
+        for name in (Path(path).name for path in paths):
+            if name.lower() not in have:
+                have.add(name.lower())
+                self.games.addItem(name)
+        if paths:
+            self.result.setText("Save settings to use the new list.")
+
+    def remove_games(self) -> None:
+        for item in self.games.selectedItems():
+            self.games.takeItem(self.games.row(item))
+        self.result.setText("Save settings to use the new list.")
+
+    def _game_names(self) -> list[str]:
+        return [self.games.item(i).text() for i in range(self.games.count())]
 
     def load(self) -> None:
         cfg = core.load_config(core.CONFIG_PATH)
@@ -417,6 +696,10 @@ class SettingsTab(QWidget):
         self.email.setText(cfg["plug"]["username"] if configured else "")
         self.password.setText(cfg["plug"]["password"] if configured else "")
         self.dry_run.setChecked(bool(cfg["dry_run"]))
+        self.games.clear()
+        self.games.addItems([str(app) for app in cfg["gaming"]["apps"]])
+        self.rate.setPrefix(str(cfg["power"]["currency"]))
+        self.rate.setValue(float(cfg["power"]["rate"] or 0))
 
     def problem(self) -> str | None:
         if self.on_at.value() > self.off_at.value() - 5:
@@ -443,6 +726,8 @@ class SettingsTab(QWidget):
             host=self.host.text().strip(), mac=self.mac.text().strip(),
             username=self.email.text().strip(), password=self.password.text())
         cfg["dry_run"] = self.dry_run.isChecked()
+        cfg["gaming"]["apps"] = self._game_names()
+        cfg["power"]["rate"] = round(self.rate.value(), 2)
         temporary = core.CONFIG_PATH.with_suffix(".json.tmp")
         try:
             temporary.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -510,16 +795,20 @@ class MainWindow(QMainWindow):
         self.engine = engine
         self._snap: dict | None = None
         self._told_about_tray = False
-        self.setWindowTitle(APP_NAME)
-        self.resize(560, 500)
+        self.setWindowTitle(f"{APP_NAME} {core.__version__}")
+        self.resize(580, 560)
 
         self.status = StatusTab(self.command)
+        self.power = PowerTab()
+        self.health = HealthTab()
         self.activity = ActivityTab()
         self.settings = SettingsTab()
         self.settings.saved.connect(lambda: self.command("reload"))
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self.status, "Status")
+        self.tabs.addTab(self.power, "Power")
+        self.tabs.addTab(self.health, "Health")
         self.tabs.addTab(self.activity, "Activity")
         self.tabs.addTab(self.settings, "Settings")
         self.setCentralWidget(self.tabs)
@@ -550,12 +839,17 @@ class MainWindow(QMainWindow):
         self._sync_actions()
 
     def command(self, name: str) -> None:
+        if name in ("charge", "full", "pause", "resume"):
+            self.status.wait_for_engine()
+            self._sync_actions()
         self.engine.call(name)
 
     def show_state(self, snap: dict) -> None:
         self._snap = snap
         configured = is_configured(self.engine.cfg)
         self.status.show_state(snap, configured)
+        self.power.show_state(snap)
+        self.health.show_state(snap)
         self.tray.setIcon(tray_icon(snap))
         text = status_text(snap) if configured else "Add your plug's details in Settings."
         percent = "?" if snap["percent"] is None else snap["percent"]

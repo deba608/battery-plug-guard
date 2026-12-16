@@ -37,6 +37,9 @@ class FakeController:
             FakeController.on = on
             FakeController.switches += 1
 
+    def energy(self):
+        return None if self.dry_run else {"watts": 81.9, "today_wh": 102, "month_wh": 102}
+
     async def reset(self):
         pass
 
@@ -52,18 +55,24 @@ class EngineTest(unittest.TestCase):
             (ge, "ACTIVITY_PATH", base / "activity.jsonl"),
             (ge, "HEALTH_PATH", base / "health.csv"),
             (core, "read_battery", lambda: dict(self.battery)),
+            (ge, "running_programs", lambda: self.programs),
         ):
             original = getattr(module, name)
             self.addCleanup(setattr, module, name, original)
             setattr(module, name, value)
         FakeController.on, FakeController.broken, FakeController.switches = True, False, 0
         self.battery = {"percent": 60, "ac": True, "charging": True}
+        self.programs = set()
         self.alerts, self.events, self.snapshots = [], [], []
         self.write_config()
         self.engine = self.make()
 
-    def write_config(self, dry_run=False):
-        core.CONFIG_PATH.write_text(json.dumps({"dry_run": dry_run}), encoding="utf-8")
+    def write_config(self, dry_run=False, **sections):
+        core.CONFIG_PATH.write_text(json.dumps({"dry_run": dry_run, **sections}), encoding="utf-8")
+
+    def use_game(self):
+        self.write_config(gaming={"apps": ["Game.exe"]})
+        self.engine = self.make()
 
     def make(self):
         return ge.GuardEngine(
@@ -194,6 +203,71 @@ class EngineTest(unittest.TestCase):
         self.at(85)
         self.assertEqual(FakeController.switches, 0)
         self.assertIn("test mode", self.events[-1]["text"])
+
+    def test_game_keeps_charger_on_past_the_limit(self):
+        self.use_game()
+        self.at(85)
+        self.assertFalse(FakeController.on)
+        self.programs = {"game.exe", "explorer.exe"}
+        self.at(84)
+        self.assertTrue(FakeController.on)
+        self.at(100)
+        self.assertTrue(FakeController.on)
+        self.assertEqual(self.snapshots[-1]["game"], "Game.exe")
+
+    def test_limit_returns_after_the_grace_period(self):
+        self.use_game()
+        self.programs = {"game.exe"}
+        self.at(90)
+        self.programs = set()
+        self.at(90)
+        self.assertTrue(FakeController.on)
+        self.engine._game_seen -= ge.GAME_GRACE_SECONDS
+        self.at(90)
+        self.assertFalse(FakeController.on)
+        self.assertIsNone(self.engine.game)
+
+    def test_removing_the_game_ends_gaming_mode(self):
+        self.use_game()
+        self.programs = {"game.exe"}
+        self.at(90)
+        self.write_config()
+        self.do("reload")
+        self.assertFalse(FakeController.on)
+
+    def test_repeated_clicks_count_once(self):
+        self.at(60)
+        for command in ("pause", "pause", "pause", "resume", "resume"):
+            self.do(command)
+        self.assertEqual([e["text"] for e in self.events if e["kind"] == "user"],
+                         ["You paused the limit", "You resumed the limit"])
+
+    def test_energy_is_cleared_when_the_plug_is_lost(self):
+        self.at(60)
+        self.assertEqual(self.snapshots[-1]["energy"]["watts"], 81.9)
+        FakeController.broken = True
+        self.at(60)
+        self.assertIsNone(self.snapshots[-1]["energy"])
+
+    def test_watts_are_not_stale_after_a_switch(self):
+        self.at(85)
+        self.assertEqual(self.snapshots[-1]["energy"]["watts"], 0.0)
+        self.assertTrue(self.snapshots[-1]["settling"])
+        self.engine._recheck_at = 0
+        self.at(85)
+        self.assertFalse(self.snapshots[-1]["settling"])
+
+    def test_cycles_count_only_discharge_and_survive_restart(self):
+        for percent in (80, 40, 80):
+            self.at(percent)
+        self.engine = self.make()
+        self.at(20)
+        self.assertEqual(self.snapshots[-1]["cycles"], 1.0)
+
+    def test_health_history_skips_bad_rows(self):
+        ge.HEALTH_PATH.write_text("date,full_charge_mwh,design_mwh\n2026-12-16,58240,70070\n"
+                                  "2026-12-17,oops,70070\n2026-12", encoding="utf-8")
+        self.assertEqual(ge.load_health(), [("2026-12-16", 58240, 70070)])
 
     def test_health(self):
         xml = ('<BatteryReport xmlns="urn:x"><Batteries><Battery><DesignCapacity>70070</DesignCapacity>'

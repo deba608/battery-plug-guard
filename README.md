@@ -148,14 +148,16 @@ Click the icon to open the window, or right-click it for these actions:
 |---|---|
 | Charge to 80% now | Starts charging without waiting for 30% |
 | Charge to 100% once | For travel; the normal limit returns afterwards |
-| Pause limit | Keeps the charger on, for example while gaming |
+| Pause limit | Keeps the charger on until you resume |
 | Quit | Turns the plug on and stops the app |
 
-The window has three tabs:
+The window has five tabs:
 
 - **Status**: an iOS-style battery gauge with the percentage inside, plug state and battery health
+- **Power**: the charger's power use now, with units and cost for today and this month
+- **Health**: battery health over time and an estimated cycle count
 - **Activity**: every switch, connection problem and change you made
-- **Settings**: limits, sleep protection and plug details
+- **Settings**: limits, sleep protection, games, electricity rate and plug details
 
 The battery gauge fills in white during normal use (black in light mode), green while
 charging, red if the plug is not responding or the battery is at 20% or below, and grey
@@ -170,6 +172,27 @@ limit and not charging. It saves one battery health reading a day to
 If you move the folder, quit the app first, then run `install_task.ps1` again from the
 new location. To stop the app from starting at login, run
 `Unregister-ScheduledTask -TaskName BatteryPlugGuard`.
+
+### Gaming mode
+
+In **Settings**, choose **Add game…** and pick the game's `.exe` file. While it runs,
+the charger stays on and the limit is ignored, so the battery can reach 100%. The limit
+returns about two minutes after you close the game. Pick the game itself, not its
+launcher. The app only looks at the names of running programs.
+
+### Power use and cost
+
+The plug measures the power itself, so this works on plugs with energy monitoring, such
+as the P110. Enter your electricity rate in **Settings** to see the cost. To use a
+currency other than ₹, change `currency` in `config.json`.
+
+### Battery health
+
+<img src="assets/health.png" alt="The Health tab with a line chart of battery health. Sample data." width="560">
+
+The chart above uses sample data. Yours starts after two days of readings. Windows
+estimates health, so single readings can move by several percent; watch the trend over
+months. The cycle count is also an estimate, counted from when the app first ran.
 
 ### Without the window
 
@@ -198,6 +221,9 @@ the app after editing that file.
 | `interval_seconds` | 60 | Time between checks (minimum 15) |
 | `settle_seconds` | 20 | Wait after switching the plug (terminal version only) |
 | `protect_below` | 50 | Turn the plug on before sleep or shutdown below this level; 0 turns this off |
+| `apps` (in `gaming`) | empty | Games that keep the charger on, for example `["game.exe"]` |
+| `rate` (in `power`) | 0 | Electricity price per unit (kWh); 0 hides the cost |
+| `currency` (in `power`) | ₹ | Symbol shown before costs |
 | `backend` | `auto` | `auto`, `kasa` or `plugp100` |
 | `dry_run` | `true` | Test mode: log actions without switching the plug |
 | `log_level` | `INFO` | Use `DEBUG` for more detail |

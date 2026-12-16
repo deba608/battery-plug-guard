@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import ctypes
 import json
 import subprocess
 import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from ctypes import wintypes
 from pathlib import Path
 
 import battery_plug_guard as core
@@ -27,6 +29,9 @@ HEALTH_PATH = core.BASE / "battery-health.csv"
 AUTO, PAUSED, FULL = "auto", "paused", "full"
 FAILURES_BEFORE_ALERT = 3
 MAX_EVENTS = 1000
+GAME_CHECK_SECONDS = 10
+SETTLE_SECONDS = 6  # charger power and the plug's watt reading lag behind a switch
+GAME_GRACE_SECONDS = 120  # a restart or a crash should not toggle the plug
 
 
 # ---------------------------------------------------------------- activity ---
@@ -87,6 +92,63 @@ def record_health(full: int, design: int, path: Path | None = None) -> None:
         writer.writerow([today, full, design])
 
 
+def load_health(path: Path | None = None) -> list[tuple[str, int, int]]:
+    """Return (date, full charge, design) for every saved day."""
+    path = path or HEALTH_PATH
+    if not path.exists():
+        return []
+    rows = []
+    with path.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            try:
+                time.strptime(row["date"], "%Y-%m-%d")
+                full, design = int(row["full_charge_mwh"]), int(row["design_mwh"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if design > 0:
+                rows.append((row["date"], full, design))
+    return rows
+
+
+# ------------------------------------------------------------------- games ---
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def running_programs() -> set[str]:
+    """Lower-case file names of all running programs. Only reads names, so games' anti-cheat is unaffected."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    for function in (kernel32.Process32FirstW, kernel32.Process32NextW):
+        function.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    names = set()
+    try:
+        entry = PROCESSENTRY32W(dwSize=ctypes.sizeof(PROCESSENTRY32W))
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            names.add(entry.szExeFile.lower())
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return names
+
+
 # ------------------------------------------------------------------ engine ---
 class GuardEngine:
     def __init__(self, on_snapshot, on_event, on_alert, logger, controller_factory=core.PlugController):
@@ -111,6 +173,11 @@ class GuardEngine:
         self._low_alert_at: int | None = None
         self._health: tuple[int, int] | None = None
         self._health_day = ""
+        self._energy: dict | None = None
+        self.game: str | None = None  # the running game, while gaming mode is active
+        self._game_seen = 0.0
+        self._recheck_at: float | None = None  # set after a switch
+        self.state.setdefault("cycles_since", time.strftime("%Y-%m-%d"))
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock: asyncio.Lock | None = None
@@ -137,12 +204,45 @@ class GuardEngine:
             async with self._lock:
                 await self.tick()
             await self._refresh_health()
-            interval = max(15, int(self.cfg["battery"]["interval_seconds"]))
+            await self._wait_for_next_check()
+        await self.controller.reset()
+
+    async def _wait_for_next_check(self) -> None:
+        """Wait for the normal interval, but stop early when a game starts or ends."""
+        due = time.monotonic() + max(15, int(self.cfg["battery"]["interval_seconds"]))
+        while not self._stopped.is_set() and (left := due - time.monotonic()) > 0:
             try:
-                await asyncio.wait_for(self._stopped.wait(), timeout=interval)
+                await asyncio.wait_for(self._stopped.wait(), timeout=min(left, GAME_CHECK_SECONDS))
             except TimeoutError:
                 pass
-        await self.controller.reset()
+            if self._recheck_at is not None and time.monotonic() >= self._recheck_at:
+                return
+            async with self._lock:
+                if self._check_games():
+                    return
+
+    def _check_games(self) -> bool:
+        """Update gaming mode. Returns True if it started or ended."""
+        wanted = {str(app).lower(): str(app) for app in self.cfg["gaming"]["apps"]}
+        if not wanted and not self.game:
+            return False
+        try:
+            found = sorted(wanted.keys() & running_programs()) if wanted else []
+        except OSError as exc:
+            self.log.warning("could not list running programs: %r", exc)
+            return False
+        now = time.monotonic()
+        if found:
+            self._game_seen = now
+            if self.game is None:
+                self.game = wanted[found[0]]
+                self._event("info", f"{self.game} started, charger stays on")
+                return True
+        elif self.game and (not wanted or now - self._game_seen >= GAME_GRACE_SECONDS):
+            self._event("info", f"{self.game} closed, normal limit is back")
+            self.game = None
+            return True
+        return False
 
     def call(self, name: str):
         """Run a command in the engine thread. Returns a concurrent Future."""
@@ -158,12 +258,16 @@ class GuardEngine:
 
     async def _do_charge(self) -> None:
         """Start charging now; the normal limit still stops it."""
+        if self.mode == AUTO and (self.plug_on or self._want_on):
+            return self._publish(core.read_battery())
         self._set_mode(AUTO)
         self._want_on = True
         self._event("user", f"You started charging to {self.cfg['battery']['off_at']}%")
         await self.tick()
 
     async def _do_full(self) -> None:
+        if self.mode == FULL:
+            return self._publish(core.read_battery())
         self._set_mode(FULL)
         self._full_ticks = 0
         self._want_on = True
@@ -171,12 +275,16 @@ class GuardEngine:
         await self.tick()
 
     async def _do_pause(self) -> None:
+        if self.mode == PAUSED:
+            return self._publish(core.read_battery())
         self._set_mode(PAUSED)
         self._want_on = True
         self._event("user", "You paused the limit")
         await self.tick()
 
     async def _do_resume(self) -> None:
+        if self.mode == AUTO:
+            return self._publish(core.read_battery())
         self._set_mode(AUTO)
         self._want_on = False
         self._event("user", "You resumed the limit")
@@ -214,8 +322,13 @@ class GuardEngine:
     async def tick(self) -> None:
         battery = {"percent": None, "ac": False, "charging": False}
         try:
+            if self._recheck_at is not None and time.monotonic() >= self._recheck_at:
+                self._recheck_at = None
             battery = core.read_battery()
+            self._count_discharge(battery["percent"])
+            self._check_games()
             actual = await self.controller.state()
+            self._energy = self.controller.energy()
             if actual is None:  # test mode: nothing to read, so use the last known state
                 actual = self.plug_on if self.plug_on is not None else bool(self.state.get("plug_on", True))
             self._connected(actual)
@@ -243,6 +356,8 @@ class GuardEngine:
             self._set_mode(AUTO)
             self._want_on = False
             self._event("info", f"Charge finished at {percent}%, normal limit is back")
+        if self.game and self.mode == AUTO:
+            return True, f"Plug turned on for {self.game}"
         if self._want_on:
             if self.plug_on:
                 self._want_on = False
@@ -258,6 +373,9 @@ class GuardEngine:
     async def _switch(self, on: bool, text: str) -> None:
         await self.controller.set_state(on)
         self.plug_on = on
+        self._recheck_at = time.monotonic() + SETTLE_SECONDS
+        if self._energy:
+            self._energy = {**self._energy, "watts": None if on else 0.0}
         if on:
             self._want_on = False
         self._event("on" if on else "off", f"{text} (test mode)" if self.dry_run else text)
@@ -281,6 +399,7 @@ class GuardEngine:
         await self.controller.reset()
         self.failures += 1
         self.error = friendly_error(exc)
+        self._energy = None
         if self.failures == FAILURES_BEFORE_ALERT:
             self._event("error", self.error)
             self._on_alert("Plug not responding", self.error)
@@ -299,6 +418,16 @@ class GuardEngine:
             text = f"Battery is at {percent}% and not charging. Turn the plug on in the Tapo app or check the charger."
             self._event("error", text)
             self._on_alert("Battery not charging", text)
+
+    def _count_discharge(self, percent: int | None) -> None:
+        """Add up battery use, including use while the app was not running. 100% used is one cycle."""
+        last = self.state.get("last_percent")
+        if percent is None or percent == last:
+            return
+        if last is not None and percent < last:
+            self.state["discharged"] = self.state.get("discharged", 0) + last - percent
+        self.state["last_percent"] = percent
+        core.save_state(self.state)
 
     # ---- reporting ----
     def _set_mode(self, mode: str) -> None:
@@ -329,6 +458,13 @@ class GuardEngine:
             "off_at": int(self.cfg["battery"]["off_at"]),
             "checked": time.time(),
             "health": self._health,
+            "game": self.game,
+            "energy": self._energy,
+            "settling": self._recheck_at is not None,
+            "rate": float(self.cfg["power"]["rate"] or 0),
+            "currency": str(self.cfg["power"]["currency"]),
+            "cycles": self.state.get("discharged", 0) / 100,
+            "cycles_since": self.state["cycles_since"],
         })
 
     async def _refresh_health(self) -> None:

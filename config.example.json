@@ -13,6 +13,13 @@
     "settle_seconds": 20,
     "protect_below": 50
   },
+  "gaming": {
+    "apps": []
+  },
+  "power": {
+    "rate": 0,
+    "currency": "\u20b9"
+  },
   "dry_run": true,
   "log_level": "INFO"
 }

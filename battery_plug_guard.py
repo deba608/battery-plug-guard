@@ -27,6 +27,8 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+__version__ = "2.0.0"
+
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "config.json"
 STATE_PATH = BASE / "state.json"
@@ -47,6 +49,8 @@ DEFAULTS = {
         "settle_seconds": 20,
         "protect_below": 50,
     },
+    "gaming": {"apps": []},
+    "power": {"rate": 0.0, "currency": "\u20b9"},
     "dry_run": True,
     "log_level": "INFO",
 }
@@ -271,6 +275,38 @@ class PlugController:
         await asyncio.wait_for(device.update(), timeout=25)
         value = getattr(device, "is_on", None)
         return value if isinstance(value, bool) else None
+
+    def energy(self) -> dict | None:
+        """Watts now, and Wh today and this month, as of the last state() call."""
+        device = self._device
+        if self.dry_run or device is None:
+            return None
+        try:
+            if hasattr(device, "get_component"):  # plugp100
+                from plugp100.components.energy import EnergyComponent
+
+                component = device.get_component(EnergyComponent)
+                info = component.energy_info.info if component and component.energy_info else None
+                if not info:
+                    return None
+                return {
+                    "watts": info["current_power"] / 1000,
+                    "today_wh": info["today_energy"],
+                    "month_wh": info["month_energy"],
+                }
+            from kasa import Module
+
+            module = device.modules.get(Module.Energy)
+            if module is None:
+                return None
+            return {
+                "watts": module.current_consumption,
+                "today_wh": module.consumption_today * 1000,
+                "month_wh": module.consumption_this_month * 1000,
+            }
+        except (KeyError, TypeError, AttributeError) as exc:
+            self.log.debug("no energy data: %r", exc)
+            return None
 
     async def set_state(self, on: bool) -> None:
         label = "ON" if on else "OFF"
