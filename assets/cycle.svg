@@ -1,38 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 310" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif">
   <title id="t">Battery level over time</title>
   <desc id="d">The battery falls from 100% to 30% with the plug off, charges to 80% with the plug on, then repeats between 30% and 80%.</desc>
-  <rect width="880" height="310" rx="16" fill="#173B45"/>
+  <rect width="880" height="310" rx="16" fill="#FEFEFE" stroke="#E4E4E4"/>
   <!-- target band, 30% to 80% -->
-  <rect x="80" y="88" width="770" height="95" fill="#245360"/>
-  <g stroke="#8FB5B1" stroke-width="1.5" stroke-dasharray="5 6">
+  <rect x="80" y="88" width="770" height="95" rx="8" fill="#F3EBFB"/>
+  <g stroke="#B597E6" stroke-width="1.5" stroke-dasharray="5 6">
     <path d="M80 88H850"/>
     <path d="M80 183H850"/>
   </g>
-  <g fill="#DCE9E6" font-size="16" text-anchor="end">
+  <g fill="#333333" font-size="16" text-anchor="end">
     <text x="68" y="55">100%</text>
     <text x="68" y="94">80%</text>
     <text x="68" y="189">30%</text>
   </g>
-  <!-- battery level -->
+  <!-- battery level: dark when running on battery, purple when charging -->
   <g fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M80 50L350 183M440 88L640 183M730 88L850 145" stroke="#DCE9E6"/>
-    <path d="M350 183L440 88M640 183L730 88" stroke="#F5B82E"/>
+    <path d="M80 50L350 183M440 88L640 183M730 88L850 145" stroke="#333333"/>
+    <path d="M350 183L440 88M640 183L730 88" stroke="#8F46DA"/>
+  </g>
+  <g fill="#FEFEFE" stroke-width="3">
+    <circle cx="80" cy="50" r="5" stroke="#333333"/>
+    <circle cx="850" cy="145" r="5" stroke="#333333"/>
+    <circle cx="350" cy="183" r="5" stroke="#8F46DA"/>
+    <circle cx="440" cy="88" r="5" stroke="#8F46DA"/>
+    <circle cx="640" cy="183" r="5" stroke="#8F46DA"/>
+    <circle cx="730" cy="88" r="5" stroke="#8F46DA"/>
   </g>
   <!-- plug state -->
   <g>
-    <rect x="80" y="236" width="267" height="36" rx="6" fill="#245360"/>
-    <rect x="350" y="236" width="87" height="36" rx="6" fill="#F5B82E"/>
-    <rect x="440" y="236" width="197" height="36" rx="6" fill="#245360"/>
-    <rect x="640" y="236" width="87" height="36" rx="6" fill="#F5B82E"/>
-    <rect x="730" y="236" width="120" height="36" rx="6" fill="#245360"/>
+    <rect x="80" y="236" width="267" height="36" rx="8" fill="#EFEFEF"/>
+    <rect x="350" y="236" width="87" height="36" rx="8" fill="#8F46DA"/>
+    <rect x="440" y="236" width="197" height="36" rx="8" fill="#EFEFEF"/>
+    <rect x="640" y="236" width="87" height="36" rx="8" fill="#8F46DA"/>
+    <rect x="730" y="236" width="120" height="36" rx="8" fill="#EFEFEF"/>
   </g>
   <g font-size="16" text-anchor="middle" font-weight="600">
-    <g fill="#DCE9E6">
+    <g fill="#333333">
       <text x="213" y="260">Plug off</text>
       <text x="538" y="260">Plug off</text>
       <text x="790" y="260">Plug off</text>
     </g>
-    <g fill="#173B45">
+    <g fill="#FEFEFE">
       <text x="393" y="260">Plug on</text>
       <text x="683" y="260">Plug on</text>
     </g>

@@ -6,10 +6,10 @@
 
 **An 80% charge limit for Windows laptops that don't have one,<br>using a TP-Link Tapo smart plug.**
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-173B45)](LICENSE)
-![Windows 11](https://img.shields.io/badge/Windows-11-173B45)
-![Python 3](https://img.shields.io/badge/Python-3-173B45)
-![Tested with Tapo P110](https://img.shields.io/badge/tested_with-Tapo_P110-F5B82E)
+[![License: MIT](https://img.shields.io/badge/license-MIT-8F46DA)](LICENSE)
+![Windows 11](https://img.shields.io/badge/Windows-11-8F46DA)
+![Python 3](https://img.shields.io/badge/Python-3-8F46DA)
+![Tested with Tapo P110](https://img.shields.io/badge/tested_with-Tapo_P110-333333)
 
 [Download](https://github.com/deba608/battery-plug-guard/releases/latest) &nbsp;&nbsp; [Setup guide](#setup-guide) &nbsp;&nbsp; [Daily use](#daily-use) &nbsp;&nbsp; [Settings](#settings) &nbsp;&nbsp; [Troubleshooting](#troubleshooting) &nbsp;&nbsp; [Limitations](#limitations)
 
