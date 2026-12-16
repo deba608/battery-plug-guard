@@ -201,6 +201,8 @@ class StatusTab(QWidget):
         super().__init__()
         self._snap: dict | None = None
         self._configured = True
+        self._checking = False
+        self._command = command
         self.gauge = BatteryGauge()
         self.message = QLabel("Checking the battery and plug…")
         self.message.setWordWrap(True)
@@ -209,12 +211,21 @@ class StatusTab(QWidget):
         self.message.setFont(font)
 
         self.plug, self.power, self.health, self.checked = (QLabel("–") for _ in range(4))
+        self.refresh = QPushButton("Refresh")
+        self.refresh.setToolTip("Check the laptop battery and smart plug now")
+        self.refresh.clicked.connect(self.refresh_now)
         details = QFormLayout()
         details.setHorizontalSpacing(28)
         details.setVerticalSpacing(10)
         for name, value in (("Plug", self.plug), ("Charger power", self.power),
-                            ("Battery health", self.health), ("Last check", self.checked)):
+                            ("Battery health", self.health)):
             details.addRow(name, value)
+        last_check = QHBoxLayout()
+        last_check.setSpacing(10)
+        last_check.addWidget(self.checked)
+        last_check.addStretch()
+        last_check.addWidget(self.refresh)
+        details.addRow("Last check", last_check)
 
         self.charge = QPushButton()
         self.full = QPushButton("Charge to 100% once")
@@ -227,6 +238,7 @@ class StatusTab(QWidget):
         for button in (self.charge, self.full, self.pause):
             button.setEnabled(False)
             buttons.addWidget(button)
+        self.refresh.setEnabled(False)
         self.charge.setText("Charge now")
         self.pause.setText("Pause limit")
 
@@ -243,8 +255,21 @@ class StatusTab(QWidget):
         timer.timeout.connect(self._refresh_age)
         timer.start(1000)
 
+    def refresh_now(self) -> None:
+        """Ask the engine to re-read the laptop battery and smart plug link now."""
+        if self._checking:
+            return
+        self._checking = True
+        self.refresh.setEnabled(False)
+        self.refresh.setText("Checking…")
+        self.message.setText("Checking the laptop battery and smart plug…")
+        self._command("check")
+
     def show_state(self, snap: dict, configured: bool) -> None:
         self._snap = snap
+        self._checking = False
+        self.refresh.setText("Refresh")
+        self.refresh.setEnabled(configured)
         self.gauge.show_state(snap)
         self.message.setText(status_text(snap) if configured else "Add your plug's details in Settings to start.")
         if snap["error"]:

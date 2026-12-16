@@ -84,6 +84,15 @@ class EngineTest(unittest.TestCase):
             self.at(percent)
             self.assertIs(FakeController.on, expected, percent)
 
+    def test_check_command_publishes_a_fresh_snapshot(self):
+        self.at(60)
+        self.battery = {"percent": 55, "ac": False, "charging": False}
+        before = len(self.snapshots)
+        self.do("check")
+        self.assertEqual(len(self.snapshots), before + 1)
+        self.assertEqual(self.snapshots[-1]["percent"], 55)
+        self.assertFalse(self.snapshots[-1]["ac"])
+
     def test_charge_now_stops_at_limit(self):
         self.at(80)
         self.at(60)

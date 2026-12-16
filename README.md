@@ -160,6 +160,8 @@ The window has three tabs:
 The battery gauge fills in white during normal use (black in light mode), green while
 charging, red if the plug is not responding or the battery is at 20% or below, and grey
 when the limit is paused. The small ticks underneath mark the start and stop limits.
+Use **Refresh** next to **Last check** to re-read the laptop battery and check the smart
+plug link immediately instead of waiting for the next minute.
 
 The app notifies you if the plug stops responding, or if the battery is at the lower
 limit and not charging. It saves one battery health reading a day to
