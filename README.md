@@ -37,7 +37,8 @@ wall socket -> Tapo plug -> laptop charger -> laptop
 ```
 
 A small app runs in the tray next to the clock. Once a minute it reads the
-battery level from Windows and the plug's state over the local network, then decides:
+battery level from Windows and the plug's state over the local network (or, as a
+backup, through [TP-Link's cloud](#use-it-on-a-different-wi-fi)), then decides:
 
 | Battery | Plug | Action |
 |---|---|---|
@@ -61,7 +62,7 @@ restore capacity the battery has already lost.
 - A Tapo smart plug and a Tapo account. The tested model is the Tapo P110 on
   [Amazon](https://www.amazon.in/Tapo-TP-Link-P110-Monitoring-Controller/dp/B0CH3N4D3X?th=1)
   or [Flipkart](https://www.flipkart.com/topo-tapo-p110-smart-plug/p/itmd73f2f2c44525?pid=SSWHQWBPZUQZHTTB&lid=LSTSSWHQWBPZUQZHTTBGRTK6M&marketplace=FLIPKART)
-- 2.4 GHz Wi-Fi for the plug, on the same network as the laptop
+- 2.4 GHz Wi-Fi for the plug, on the same network as the laptop unless you use the cloud option
 
 Tested with:
 
@@ -114,7 +115,8 @@ If you use the source version, open the app like this:
 
 In **Settings**, enter the plug's IP address, MAC address, and your Tapo email and
 password. Click **Test connection** to check that the app can reach the plug and sign
-in; it only reads the plug's state and never switches it. Then save. **Test mode** starts
+in; it only reads the plug's state and never switches it. The MAC address is needed for the
+[cloud backup](#use-it-on-a-different-wi-fi). Then save. **Test mode** starts
 switched on, so the app does not switch the plug yet.
 
 > [!NOTE]
@@ -210,6 +212,19 @@ the charger stays on and the limit is ignored, so the battery can reach 100%. Th
 returns about two minutes after you close the game. Pick the game itself, not its
 launcher. The app only looks at the names of running programs.
 
+### Use it on a different Wi-Fi
+
+The app tries the local network first. If the plug is not there, it uses TP-Link's cloud as a
+backup. This is on by default once the plug's MAC address is set; to turn it off, untick
+**Use the TP-Link cloud when the plug isn't on this Wi-Fi** in **Settings**. While on the
+cloud, it looks for the plug on the local network every five minutes and goes back to it.
+
+- It signs in to TP-Link's servers with your Tapo email and password.
+- It needs internet for both the laptop and the plug.
+- Power readings are not available through the cloud.
+- Accounts with two-step verification are not supported yet.
+- It uses the unofficial API behind the Tapo app, so TP-Link can break it at any time.
+
 ### Power use and cost
 
 The plug measures the power itself, so this works on plugs with energy monitoring, such
@@ -246,6 +261,7 @@ the app after editing that file.
 |---|---|---|
 | `host` | none | The plug's IP address |
 | `mac` | empty | The plug's MAC address. Leave empty to use only `host` |
+| `cloud` | true | Use TP-Link's cloud when the plug is not on the local network. Needs `mac` |
 | `off_at` | 80 | Turn the plug off at or above this battery level |
 | `on_at` | 30 | Turn the plug on at or below this battery level |
 | `interval_seconds` | 60 | Time between checks (minimum 15) |
@@ -265,8 +281,10 @@ the app after editing that file.
 
 **The plug is not responding (`cannot reach plug`)**
 
-- Check that the laptop and the plug are on the same Wi-Fi network. Two routers can
-  both use `192.168.1.x` addresses, so a similar IP does not prove it.
+- On the plug's own Wi-Fi: two routers can both use `192.168.1.x` addresses, so a similar
+  IP does not prove that the laptop and the plug are on the same network.
+- On a different Wi-Fi: check that the cloud option is ticked and the MAC address is set in
+  **Settings**, and that both the laptop and the plug have internet.
 - Check that `mac` matches the plug's Device Info. If `mac` is empty, check that `host`
   still matches the plug's current IP.
 - Check the Tapo email and password. **Test connection** in Settings shows which of
@@ -281,6 +299,12 @@ python-kasa 0.13.0 gives this error on P110 firmware 1.4.3. With `backend` set t
 `auto`, the app falls back to plugp100, which works. The error text also suggests
 enabling third-party compatibility in the Tapo app; I did not need to.
 
+**TP-Link rejected the login, or needs a two-step verification code**
+
+The app stops signing in to the cloud after a rejected login, so that repeated attempts
+cannot lock your account. Correct the details in **Settings** and save to try again.
+Two-step verification is not supported; the local network does not need it.
+
 **The plug never switches**
 
 Check that **Test mode** is off in Settings.
@@ -292,10 +316,11 @@ This is normal between 80% and 30%. Use **Turn charger on** to start early.
 ## Limitations
 
 > [!IMPORTANT]
-> The plug only switches while the laptop is awake, logged in and on the same network
-> as the plug. Before sleep or shutdown, the app turns the plug on if the battery is
-> below 50%. Windows allows only a moment for this, so it may not always succeed. If
-> the laptop is not charging while it is off, turn the plug on in the Tapo app.
+> The plug only switches while the laptop is awake, logged in, and either on the same
+> network as the plug or able to use the [cloud backup](#use-it-on-a-different-wi-fi).
+> Before sleep or shutdown, the app turns the plug on if the battery is below 50%. Windows
+> allows only a moment for this, so it may not always succeed, especially through the
+> cloud. If the laptop is not charging while it is off, turn the plug on in the Tapo app.
 
 - After the app turns the plug on for sleep or shutdown, the battery can charge to 100%.
   To keep the limit during sleep, tick **Keep the charge limit while asleep or shut down**
@@ -308,7 +333,8 @@ This is normal between 80% and 30%. Use **Turn charger on** to start early.
   reduce gaming performance. Raise `on_at` for shallower cycles.
 - Keep `on_at` well above the Windows critical battery level.
 - Pause the limit during BIOS or firmware updates.
-- A plug firmware update can break local control.
+- A plug firmware update can break local control, and TP-Link can change or block the cloud
+  service the backup uses.
 
 This project is not affiliated with TP-Link or HP.
 

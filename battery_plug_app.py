@@ -529,11 +529,14 @@ class StatusTab(QWidget):
         """Ask the engine to re-read the laptop battery and smart plug link now."""
         if self._checking:
             return
+        self.show_checking()
+        self._command("check")
+
+    def show_checking(self) -> None:
         self._checking = True
         self.refresh.setEnabled(False)
         self.refresh.setText("Checking…")
         self.message.setText("Checking the laptop battery and smart plug…")
-        self._command("check")
 
     def show_state(self, snap: dict, configured: bool) -> None:
         self._snap = snap
@@ -547,7 +550,8 @@ class StatusTab(QWidget):
         elif snap["error"]:
             self.plug.setText("Not responding")
         else:
-            self.plug.setText("On" if snap["plug_on"] else "Off")
+            self.plug.setText(("On" if snap["plug_on"] else "Off")
+                              + (" (through the TP-Link cloud)" if snap.get("cloud") else ""))
         self.power.setText("Connected" if snap["ac"] else "Not connected")
         self.watts.setText(watts_text(snap))
         if snap["health"]:
@@ -638,6 +642,7 @@ class PowerTab(QWidget):
                 "Fix the settings problem first to see power readings." if snap.get("config_error")
                 else "Can't reach the plug, so there are no readings right now." if snap["error"]
                 else "No power readings in test mode." if snap["dry_run"]
+                else "No power readings while connected through the TP-Link cloud." if snap.get("cloud")
                 else "This plug doesn't report its power use.")
         for row, key in enumerate(("today_wh", "month_wh")):
             units = energy[key] / 1000 if energy else None
@@ -860,6 +865,10 @@ class SettingsTab(QWidget):
         self.host, self.mac, self.email, self.password = (QLineEdit() for _ in range(4))
         self.mac.setPlaceholderText("Finds the plug if its IP address changes")
         self.password.setEchoMode(QLineEdit.Password)
+        self.cloud = QCheckBox("Use the TP-Link cloud when the plug isn't on this Wi-Fi (needs the MAC address)")
+        self.cloud.setToolTip(
+            "Signs in to TP-Link with your Tapo account. Needs internet for "
+            "both the laptop and the plug. Unofficial, so TP-Link can break it at any time.")
         show = QCheckBox("Show password")
         show.toggled.connect(
             lambda on: self.password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
@@ -922,6 +931,7 @@ class SettingsTab(QWidget):
                       f"in {core.CONFIG_PATH.name}.")
         note.setWordWrap(True)
         form.addRow("", note)
+        form.addRow(self.cloud)
         form.addRow(self.alert_sound)
         form.addRow(self.notify_switches)
         form.addRow(self.dry_run)
@@ -999,6 +1009,7 @@ class SettingsTab(QWidget):
         self._sync_protect()
         self.host.setText(str(plug.get("host") or core.DEFAULTS["plug"]["host"]))
         self.mac.setText(str(plug.get("mac") or ""))
+        self.cloud.setChecked(plug.get("cloud") is True)
         configured = is_configured(cfg)
         self.email.setText(str(plug.get("username", "")) if configured else "")
         saved = str(plug.get("password", "")) if configured else ""
@@ -1059,6 +1070,7 @@ class SettingsTab(QWidget):
             "mac": self.mac.text().strip(),
             "username": self.email.text().strip(),
             "password": self.password.text(),
+            "cloud": self.cloud.isChecked(),
         }
         self.test.setEnabled(False)
         self.test.setText("Testing…")
@@ -1070,7 +1082,23 @@ class SettingsTab(QWidget):
     def show_test_result(self, text: str) -> None:
         self.test.setEnabled(True)
         self.test.setText("Test connection")
+        if text.startswith("Connected") and self._plug_unsaved():
+            text += " Click Save settings to use this."
         self.result.setText(text)
+
+    def _plug_unsaved(self) -> bool:
+        """True if the app is still running with other plug details than the form shows."""
+        plug = _section(core.load_config(core.CONFIG_PATH), "plug")
+        try:
+            password = core.unprotect_secret(plug.get("password"))
+        except ValueError:
+            return True
+        return (
+            self.host.text().strip() != plug.get("host")
+            or self.mac.text().strip() != (plug.get("mac") or "")
+            or self.email.text().strip() != plug.get("username")
+            or self.password.text() != password
+            or self.cloud.isChecked() != (plug.get("cloud") is True))
 
     def save(self) -> None:
         problem = self.problem()
@@ -1088,7 +1116,7 @@ class SettingsTab(QWidget):
             keep_limit_sleep=self.keep_sleep.isChecked())
         cfg["plug"].update(
             host=self.host.text().strip(), mac=self.mac.text().strip(),
-            username=self.email.text().strip())
+            username=self.email.text().strip(), cloud=self.cloud.isChecked())
         cfg["dry_run"] = self.dry_run.isChecked()
         cfg["gaming"]["apps"] = self._game_names()
         cfg["power"]["rate"] = round(self.rate.value(), 2)
@@ -1231,6 +1259,8 @@ class MainWindow(QMainWindow):
         if name in ("charge", "off", "full", "pause", "resume"):
             self.status.wait_for_engine()
             self._sync_actions()
+        elif name == "reload":
+            self.status.show_checking()  # the last result belongs to the old settings
         self.engine.call(name)
 
     def show_state(self, snap: dict) -> None:
@@ -1335,6 +1365,11 @@ def self_test(report: Path) -> int:
         from plugp100.devices.factory import connect  # noqa: F401
         return f"python-kasa {kasa.__version__}"
 
+    def cloud_certificate():
+        import ssl
+        from cloud_plug import CA_FILE
+        return f"{len(ssl.create_default_context(cafile=str(CA_FILE)).get_ca_certs())} loaded"
+
     def window():
         icon = QIcon(str(core.BASE / "assets" / "logo.ico"))
         engine = ge.GuardEngine(lambda _: None, lambda _: None, lambda *_: None, logger)
@@ -1349,6 +1384,7 @@ def self_test(report: Path) -> int:
     check("battery health", ge.read_health)
     check("running programs", lambda: len(ge.running_programs()))
     check("plug libraries", libraries)
+    check("cloud certificate", cloud_certificate)
     check("window", window)
     if is_configured(core.load_config(core.CONFIG_PATH)):
         check("plug", lambda: asyncio.run(read_plug("auto")))

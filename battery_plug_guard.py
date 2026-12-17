@@ -5,7 +5,8 @@ Keeps a Tapo P110 (or any Kasa/Tapo plug) switching mains AC so the laptop
 battery stays inside a healthy window: stop charging at 80%, resume at 30%.
 
 Battery state is read with the Windows API (GetSystemPowerStatus) - no deps.
-Plug control is local-LAN via python-kasa (preferred) or plugp100.
+Plug control is local-LAN via python-kasa (preferred) or plugp100, with TP-Link's cloud
+as an optional fallback.
 
 Usage:
     python battery_plug_guard.py --status      # show battery + saved plug state
@@ -31,7 +32,7 @@ from pathlib import Path
 from plug_controller import PlugController, PlugError, normalize_mac
 from secret_store import SECRET_PREFIX, protect_secret, unprotect_secret
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 
 IS_EXE = bool(getattr(sys, "frozen", False))
 BASE = Path(__file__).resolve().parent  # program files; a temporary folder in the .exe
@@ -58,6 +59,7 @@ DEFAULTS = {
         "username": "you@example.com",
         "password": "your-tapo-account-password",
         "backend": "auto",
+        "cloud": True,
     },
     "battery": {
         "off_at": 80,
@@ -142,6 +144,8 @@ def validate_config(cfg: dict) -> str | None:
     mac = plug.get("mac", "")
     if not isinstance(mac, str) or (mac.strip() and len(normalize_mac(mac)) != 12):
         return "The plug MAC address (plug.mac) needs 12 letters and numbers, or leave it empty."
+    if not isinstance(plug.get("cloud", False), bool):
+        return "plug.cloud in config.json must be true or false, without quotes."
     battery = cfg.get("battery")
     if not isinstance(battery, dict):
         return "The battery section is missing in config.json."

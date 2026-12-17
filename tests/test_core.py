@@ -72,6 +72,15 @@ class ConfigTest(unittest.TestCase):
                 core.load_config(path)
 
 
+class CloudOptionTest(unittest.TestCase):
+    def test_cloud_option_is_on_by_default_and_must_be_a_boolean(self):
+        cfg = copy.deepcopy(core.DEFAULTS)
+        self.assertIs(cfg["plug"]["cloud"], True)
+        self.assertIsNone(core.validate_config(cfg))
+        cfg["plug"]["cloud"] = "yes"
+        self.assertIn("plug.cloud", core.validate_config(cfg))
+
+
 class StateTest(unittest.TestCase):
     def test_save_is_atomic_and_round_trips(self):
         with tempfile.TemporaryDirectory() as folder:

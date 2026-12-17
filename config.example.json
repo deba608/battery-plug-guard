@@ -4,7 +4,8 @@
     "mac": "",
     "username": "you@example.com",
     "password": "your-tapo-account-password",
-    "backend": "auto"
+    "backend": "auto",
+    "cloud": true
   },
   "battery": {
     "off_at": 80,

@@ -16,6 +16,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not collect the licenses' }
 & $python -m PyInstaller --noconfirm --clean --onefile --windowed --name BatteryPlugGuard `
     --icon "$PSScriptRoot\assets\logo.ico" `
     --add-data "$PSScriptRoot\assets\logo.ico;assets" `
+    --add-data "$PSScriptRoot\assets\tplink-ca.pem;assets" `
     --add-data "$build\THIRD-PARTY-LICENSES.txt;." `
     --collect-submodules kasa --collect-submodules plugp100 `
     --exclude-module scapy --exclude-module kasa.cli --exclude-module asyncclick `

@@ -65,24 +65,36 @@ def friendly_error(exc: BaseException) -> str:
     text = repr(exc).lower()
     if "decrypt" in text or "dpapi" in text:
         return "Couldn't read the saved Tapo password. Enter it again in Settings."
+    if "two-step verification" in text:
+        return "The TP-Link cloud needs a two-step verification code, which this app can't enter yet."
+    if "cloud login refused" in text:
+        return "TP-Link rejected the login. Check the Tapo email and password, then save Settings."
+    if "cloud: " in text:
+        return ("Can't reach the plug on this Wi-Fi or through the TP-Link cloud. "
+                "Check that the laptop and the plug have internet.")
     if any(word in text for word in ("authentic", "credential", "invalid login", "unauthorized")):
         return "The plug rejected the login. Check the Tapo email and password in Settings."
-    return "Can't reach the plug. Check that the laptop and the plug are on the same Wi-Fi."
+    return ("Can't reach the plug. Connect the laptop to the plug's Wi-Fi, "
+            "or turn on the TP-Link cloud option and enter the MAC address in Settings.")
 
 
 def test_connection(plug: dict, logger, controller_factory=core.PlugController,
-                    timeout: float = 35.0) -> str:
+                    timeout: float | None = None) -> str:
     """Read the plug's state with the given details, without switching it."""
+    if timeout is None:
+        timeout = 90.0 if plug.get("cloud") else 35.0  # the cloud is tried after the LAN fails
+
     async def check() -> str:
         controller = controller_factory(dict(plug), logger, False)
         try:
             on = await asyncio.wait_for(controller.state(), timeout=timeout)
             energy = controller.energy()
+            cloud = getattr(controller, "via_cloud", False)
         finally:
             await controller.reset()
         if on is None:
             return "The plug answered but didn't say whether it is on or off."
-        text = f"Connected. The plug is {'on' if on else 'off'}"
+        text = f"Connected{' through the TP-Link cloud' if cloud else ''}. The plug is {'on' if on else 'off'}"
         if energy and energy.get("watts") is not None:
             text += f", using {energy['watts']:.0f} W"
         return text + "."
@@ -573,6 +585,7 @@ class GuardEngine:
             "health": self._health,
             "game": None if self._skip_game else self.game,
             "energy": self._energy,
+            "cloud": getattr(self.controller, "via_cloud", False),
             "settling": self._recheck_at is not None,
             "rate": float(self.cfg["power"]["rate"] or 0),
             "currency": str(self.cfg["power"]["currency"]),

@@ -128,12 +128,24 @@ class AppTest(unittest.TestCase):
         while time.time() < deadline and "Connected" not in self.tab.result.text():
             self.qapp.processEvents()
             time.sleep(0.01)
-        self.assertEqual(self.tab.result.text(), "Connected. Fake.")
+        self.assertEqual(self.tab.result.text(), "Connected. Fake. Click Save settings to use this.")
         self.assertTrue(self.tab.test.isEnabled())
         self.assertEqual(self.tab.test.text(), "Test connection")
         self.assertEqual(seen[0]["host"], "192.168.1.77")
         self.assertEqual(seen[0]["password"], "typed-secret")
         self.assertEqual(self.saved_config()["plug"]["password"], "old-plain")
+
+    def test_cloud_option_is_on_for_older_settings_and_can_be_turned_off(self):
+        cfg = self.saved_config()
+        del cfg["plug"]["cloud"]  # saved by a version without this option
+        core.CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
+        self.tab.load()
+        self.assertTrue(self.tab.cloud.isChecked())
+        self.tab.cloud.setChecked(False)
+        self.tab.save()
+        self.assertIs(self.saved_config()["plug"]["cloud"], False)
+        self.tab.show_test_result("Connected. Fake.")
+        self.assertEqual(self.tab.result.text(), "Connected. Fake.")  # nothing left to save
 
     def test_test_connection_rejects_bad_ip_before_connecting(self):
         original = ge.test_connection
