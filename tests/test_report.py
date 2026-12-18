@@ -106,6 +106,16 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(result["label"], "CHECK READING")
         self.assertIn("30 days ago", result["text"])
 
+    def test_health_30_day_slope_is_reported(self):
+        start = date.fromisoformat(TODAY) - timedelta(days=39)
+        rows = [((start + timedelta(days=i)).isoformat(), 80000 + i * 50, 100000)
+                for i in range(40)]
+        result = ge._health_analysis(ge._health_points(rows))
+        self.assertAlmostEqual(result["slope_30"], 0.05, places=3)
+        text = ge.build_report([], rows, today=TODAY, day_seconds=43200)
+        self.assertIn("30-day trend:", text)
+        self.assertIn("points/day", text)
+
     def test_report_handles_empty_data(self):
         text = ge.build_report([], [], today=TODAY, day_seconds=43200)
         self.assertIn("No daily stats recorded yet", text)

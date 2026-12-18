@@ -354,11 +354,27 @@ def _health_analysis(points: list[tuple[date, float]]) -> dict:
                 if (latest_day - first_day).days >= 30 else None)
     older_90 = (_health_median(points, latest_day - timedelta(days=90))
                 if (latest_day - first_day).days >= 90 else None)
+    slope_30 = None
+    window = [(when, pct) for when, pct in points
+              if (latest_day - when).days < 30]
+    if len(window) >= 7:
+        # Least-squares slope of the last 30 days of readings, in points/day.
+        origin = window[0][0]
+        xs = [(when - origin).days for when, _ in window]
+        ys = [pct for _, pct in window]
+        if len(set(xs)) > 1:
+            mean_x = sum(xs) / len(xs)
+            mean_y = sum(ys) / len(ys)
+            denominator = sum((x - mean_x) ** 2 for x in xs)
+            if denominator:
+                slope_30 = (sum((x - mean_x) * (y - mean_y)
+                                for x, y in zip(xs, ys)) / denominator)
     result.update({
         "points": len(points), "first_day": first_day, "latest_day": latest_day,
         "latest_pct": latest_pct, "first_pct": first_pct, "span_days": span_days,
         "baseline_median": baseline, "latest_median": latest_median, "change": change,
         "jump": jump, "older_30": older_30, "older_90": older_90,
+        "slope_30": slope_30,
     })
     if jump is not None and abs(jump) >= 3:
         result["check_jump"] = True
@@ -568,6 +584,9 @@ def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
             lines.append(f"- 7-day median: {health['latest_median']:.1f}% vs starting "
                          f"{health['baseline_median']:.1f}% "
                          f"(change {health['change']:+.1f} points over {health['span_days']} {span_word}).")
+        if health.get("slope_30") is not None:
+            lines.append(f"- 30-day trend: {health['slope_30']:+.3f} points/day "
+                         "(least-squares fit, a rough guide only).")
         if current and current.get("health_full_mwh") and current.get("health_design_mwh"):
             lines.append(f"- Latest saved capacity: {current['health_full_mwh']:,} / "
                          f"{current['health_design_mwh']:,} mWh.")
@@ -1137,7 +1156,7 @@ class GuardEngine:
     def _set_mode(self, mode: str) -> None:
         self.mode = mode
         self.state["mode"] = mode
-        core.save_state(self.state)
+        self._save_daily_state(self._now())
 
     def _event(self, kind: str, text: str) -> None:
         event = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, "text": text}

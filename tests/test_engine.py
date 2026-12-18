@@ -468,6 +468,20 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(row["errors"], 1)
         self.assertEqual(row["health_full_mwh"], 58240)
 
+    def test_mode_change_saves_the_day_and_daily_csv(self):
+        now = self.use_clock()
+        self.at(60)
+        now["value"] += 60
+        self.at(60)
+        self.engine._set_mode(ge.PAUSED)
+        saved = core.load_state()
+        self.assertEqual(saved["mode"], ge.PAUSED)
+        self.assertEqual(saved["daily"]["date"], self.today)
+        self.assertAlmostEqual(saved["daily"]["coverage_seconds"], 60)
+        rows = ge.load_daily_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["coverage_seconds"], 60)
+
     def test_engine_writes_daily_csv_and_report(self):
         self.write_config(battery={"interval_seconds": 3600})
         self.engine = self.make()
