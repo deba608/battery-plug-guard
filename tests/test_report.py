@@ -157,6 +157,45 @@ class ReportTest(unittest.TestCase):
         self.assertIn("3.48 in total since 2026-12-16", text)
         self.assertFalse(report_path.with_suffix(".md.tmp").exists())
 
+    def test_report_facts_match_the_report_numbers(self):
+        rows = [day_row(TODAY, coverage=6 * 3600, above=1800, allowed=600)]
+        facts = ge.report_facts(rows, [(TODAY, 58240, 70070)], today=TODAY,
+                                day_seconds=12 * 3600, cycles_total=3.48,
+                                cycles_since="2026-12-16")
+        self.assertEqual(facts["current_label"], f"Today so far ({TODAY})")
+        self.assertEqual(facts["current_kind"], "today")
+        self.assertAlmostEqual(facts["coverage_share"], 50)
+        self.assertAlmostEqual(facts["known_pct"], 100)
+        self.assertAlmostEqual(facts["band_pct"], 100 * (6 * 3600 - 1800) / (6 * 3600))
+        self.assertAlmostEqual(facts["unintended_seconds"], 1200)
+        self.assertEqual(facts["limits"], {"on_at": 30, "off_at": 80})
+        self.assertEqual(facts["routine"]["label"], "TOO LITTLE DATA")
+        self.assertEqual(facts["health"]["label"], "TOO EARLY TO TELL")
+        self.assertEqual(facts["cycles_total"], 3.48)
+
+    def test_load_report_facts_reads_the_saved_files(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        originals = (core.STATE_PATH, ge.DAILY_HEALTH_PATH, ge.HEALTH_PATH)
+        self.addCleanup(setattr, core, "STATE_PATH", originals[0])
+        self.addCleanup(setattr, ge, "DAILY_HEALTH_PATH", originals[1])
+        self.addCleanup(setattr, ge, "HEALTH_PATH", originals[2])
+        core.STATE_PATH = base / "state.json"
+        ge.DAILY_HEALTH_PATH = base / "daily.csv"
+        ge.HEALTH_PATH = base / "health.csv"
+        core.STATE_PATH.write_text('{"discharged": 200, "cycles_since": "2026-12-16"}',
+                                   encoding="utf-8")
+        ge.record_daily(day_row(TODAY), ge.DAILY_HEALTH_PATH)
+        ge.HEALTH_PATH.write_text("date,full_charge_mwh,design_mwh\n"
+                                  "2026-12-18,58240,70070\n", encoding="utf-8")
+        facts = ge.load_report_facts(today=TODAY, day_seconds=43200)
+        self.assertEqual(facts["days_recorded"], 1)
+        self.assertEqual(facts["cycles_total"], 2.0)
+        self.assertEqual(facts["cycles_since"], "2026-12-16")
+        self.assertEqual(len(facts["points"]), 1)
+        self.assertEqual(facts["health"]["label"], "TOO EARLY TO TELL")
+
     def test_record_daily_replaces_same_day_and_skips_empty(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

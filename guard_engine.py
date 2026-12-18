@@ -490,10 +490,14 @@ def _routine_analysis(rows: list[dict], today: str) -> dict:
     return result
 
 
-def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
-                 day_seconds: int | None = None, cycles_total: float | None = None,
-                 cycles_since: str | None = None) -> str:
-    """Build a plain-English daily charging and battery-health report."""
+def report_facts(daily_rows: list[dict] | None = None, health_rows=None,
+                 today: str | None = None, day_seconds: int | None = None,
+                 cycles_total: float | None = None, cycles_since: str | None = None) -> dict:
+    """All the numbers behind the report, shared by the report and the UI."""
+    if daily_rows is None:
+        daily_rows = load_daily_rows()
+    if health_rows is None:
+        health_rows = load_health()
     today = today or time.strftime("%Y-%m-%d")
     try:
         date.fromisoformat(today)
@@ -510,21 +514,70 @@ def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
     by_day = {row["date"]: row for row in rows}
     current = by_day.get(today) or (rows[-1] if rows else None)
     if current is None:
-        current_label = "No daily stats recorded yet"
+        current_label, current_kind = "No daily stats recorded yet", "none"
     elif current["date"] == today:
-        current_label = f"Today so far ({today})"
+        current_label, current_kind = f"Today so far ({today})", "today"
     elif current["date"] == (date.fromisoformat(today) - timedelta(days=1)).isoformat():
-        current_label = f"Yesterday ({current['date']})"
+        current_label, current_kind = f"Yesterday ({current['date']})", "yesterday"
     else:
-        current_label = f"Last recorded day ({current['date']})"
+        current_label, current_kind = f"Last recorded day ({current['date']})", "last"
 
     points = _health_points(health_rows)
     health = _health_analysis(points)
     routine = _routine_analysis(rows, today)
     recent = _recent_daily(rows, today)
-    limits = (current or (recent[-1] if recent else None))
+    limits = current or (recent[-1] if recent else None)
     off_at = int(limits["off_at"]) if limits else 80
     on_at = int(limits["on_at"]) if limits else 30
+
+    coverage = float(current["coverage_seconds"]) if current else 0.0
+    known = float(current["known_seconds"]) if current else 0.0
+    share = 0.0
+    if current:
+        share = 100 * coverage / (day_seconds if current["date"] == today else 86400)
+    known_pct = 100 * known / coverage if coverage else 0.0
+    band_pct = 100 * current["in_band_seconds"] / known if current and known else 0.0
+    below_pct = 100 * current["below_limit_seconds"] / known if current and known else 0.0
+    above_pct = 100 * current["above_limit_seconds"] / known if current and known else 0.0
+    allowed = float(current["allowed_above_seconds"]) if current else 0.0
+    above = float(current["above_limit_seconds"]) if current else 0.0
+    recent_coverage_hours = sum(row["coverage_seconds"] for row in recent) / 3600
+    return {
+        "today": today, "day_seconds": day_seconds, "rows": rows,
+        "days_recorded": len(rows), "current": current, "current_label": current_label,
+        "current_kind": current_kind, "coverage": coverage, "known": known,
+        "coverage_share": max(0.0, min(100.0, share)), "known_pct": known_pct,
+        "band_pct": band_pct, "below_pct": below_pct, "above_pct": above_pct,
+        "allowed_seconds": allowed, "unintended_seconds": max(0.0, above - allowed),
+        "limits": {"on_at": on_at, "off_at": off_at},
+        "recent": recent, "recent_coverage_hours": recent_coverage_hours,
+        "routine": routine, "points": points, "health": health,
+        "cycles_total": cycles_total, "cycles_since": cycles_since,
+    }
+
+
+def load_report_facts(today: str | None = None, day_seconds: int | None = None) -> dict:
+    """Read the saved CSVs and state and return the facts shown in the report."""
+    state = core.load_state()
+    try:
+        total = float(state.get("discharged", 0)) / 100
+    except (TypeError, ValueError):
+        total = None
+    since = state.get("cycles_since") if isinstance(state.get("cycles_since"), str) else None
+    return report_facts(today=today, day_seconds=day_seconds,
+                        cycles_total=total, cycles_since=since)
+
+
+def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
+                 day_seconds: int | None = None, cycles_total: float | None = None,
+                 cycles_since: str | None = None) -> str:
+    """Build a plain-English daily charging and battery-health report."""
+    facts = report_facts(daily_rows, health_rows, today=today, day_seconds=day_seconds,
+                         cycles_total=cycles_total, cycles_since=cycles_since)
+    today = facts["today"]
+    rows, current, current_label = facts["rows"], facts["current"], facts["current_label"]
+    points, health, routine = facts["points"], facts["health"], facts["routine"]
+    recent, off_at, on_at = facts["recent"], facts["limits"]["off_at"], facts["limits"]["on_at"]
 
     lines = ["# Battery Plug Guard — daily health report", "",
              f"Generated for {today}. Limits: start charging at {on_at}%, stop at {off_at}%. "
@@ -534,8 +587,8 @@ def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
         lines += ["- No checks recorded yet. Keep the app running; the report fills in after a few minutes."]
     else:
         coverage = current["coverage_seconds"]
-        share = 100 * coverage / day_seconds if current["date"] == today else 100 * coverage / 86400
-        known_pct = (100 * current["known_seconds"] / coverage) if coverage else 0.0
+        share = facts["coverage_share"]
+        known_pct = facts["known_pct"]
         lines.append(f"- Coverage: {_span(coverage)} ({min(100, share):.0f}% of the day); "
                      f"battery % was readable {known_pct:.0f}% of that time.")
         if current["known_seconds"] and current["avg_percent"] is not None:
@@ -560,7 +613,7 @@ def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
 
     lines += ["", "## Last 7 days"]
     if recent:
-        coverage_hours = sum(row["coverage_seconds"] for row in recent) / 3600
+        coverage_hours = facts["recent_coverage_hours"]
         lines.append(f"- Days with data: {len(recent)} of 7 "
                      f"({routine['eligible_days']} had at least 1 h). Total coverage: {coverage_hours:.1f} h.")
         if routine["band_pct"] is not None:

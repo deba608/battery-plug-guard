@@ -51,7 +51,7 @@ If the connection drops, the app logs the error and tries again on the next chec
 If the router gives the plug a new IP address, the app finds it again by its MAC
 address.
 
-<img src="assets/app.png" alt="The app's Status tab, showing an iOS-style battery gauge, plug state and battery health." width="560">
+<img src="assets/app.png" alt="The app's Status page with a Mac-style sidebar, battery gauge, plug state and battery health. Sample data." width="560">
 
 It does not need Home Assistant or a server. This slows battery wear; it does not
 restore capacity the battery has already lost.
@@ -178,11 +178,14 @@ Click the icon to open the window, or right-click it for these actions:
 | Pause limit | Keeps the charger on until you resume |
 | Quit | Turns the plug on and stops the app |
 
-The window has five tabs:
+The window has a Mac-style look that follows the Windows light or dark setting. The red button
+hides it to the tray, yellow minimises and green maximises. The sidebar has six pages
+(Ctrl+Tab moves between them):
 
 - **Status**: an iOS-style battery gauge with the percentage inside, plug state and battery health
 - **Power**: the charger's power use now, with units and cost for today and this month
 - **Health**: battery health over time and an estimated cycle count
+- **Report**: the full daily report, with verdicts, today and the last 7 days
 - **Activity**: every switch, connection problem and change you made
 - **Settings**: limits, sleep protection, games, electricity rate and plug details
 

@@ -6,17 +6,21 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import battery_plug_guard as core  # noqa: E402
 import battery_plug_app as app  # noqa: E402
 import guard_engine as ge  # noqa: E402
+import mac_ui  # noqa: E402
 
 
 class AppTest(unittest.TestCase):
@@ -253,6 +257,203 @@ class AppTest(unittest.TestCase):
         with mock.patch.object(ge, "write_report", side_effect=OSError("disk full")):
             tab.open_report.click()
         self.assertIn("disk full", tab.report.text())
+
+    def write_sample_report_data(self):
+        today = app.date.today().isoformat()
+        row = ge.new_daily(today, 80, 30)
+        row.update(coverage_seconds=13 * 3600, known_seconds=13 * 3600,
+                   in_band_seconds=13 * 3600, min_percent=40, max_percent=79,
+                   avg_percent=60.0, cycles=0.25)
+        ge.record_daily(row)
+        ge.HEALTH_PATH.write_text(f"date,full_charge_mwh,design_mwh\n{today},58240,70070\n",
+                                  encoding="utf-8")
+        core.STATE_PATH.write_text('{"discharged": 348, "cycles_since": "2026-12-16"}',
+                                   encoding="utf-8")
+        return today
+
+    def test_report_tab_shows_the_full_report_inside_the_app(self):
+        today = self.write_sample_report_data()
+        tab = app.ReportTab()
+        self.assertEqual(tab.routine_badge.text(), "WORKING")
+        self.assertEqual(tab.health_badge.text(), "TOO EARLY TO TELL")
+        self.assertIn("inside the band", tab.routine_text.text())
+        self.assertIn("Wait for about 28 days", tab.health_text.text())
+        self.assertEqual(tab.today_title.text(), f"Today so far ({today})")
+        self.assertEqual(tab.tile_coverage.value.text(), "13 h")
+        self.assertEqual(tab.tile_band.value.text(), "100%")
+        self.assertEqual(tab.tile_cycles.value.text(), "0.25")
+        self.assertIn("3.48 in total", tab.today_summary.text())
+        self.assertEqual(tab.week_days.value.text(), "1 / 7")
+        self.assertEqual(tab.week_band.value.text(), "100%")
+        self.assertEqual(tab.health_latest.value.text(), "83.1%")
+        self.assertIn("1 day of readings", tab.health_note.text())
+        self.assertIn("Generated for", tab.generated.text())
+        self.assertIn("1 day with stats", tab.generated.text())
+
+    def test_report_tab_handles_empty_data_and_write_errors(self):
+        tab = app.ReportTab()
+        self.assertEqual(tab.routine_badge.text(), "TOO LITTLE DATA")
+        self.assertEqual(tab.health_badge.text(), "NO DATA")
+        self.assertEqual(tab.today_title.text(), "No daily stats recorded yet")
+        self.assertEqual(tab.tile_coverage.value.text(), "–")
+        self.assertIn("No daily stats in the last 7 days", tab.week_summary.text())
+        self.assertIn("No battery health readings yet", tab.health_note.text())
+        with mock.patch.object(ge, "write_report", side_effect=OSError("disk full")):
+            tab.open_file.click()
+        self.assertIn("disk full", tab.generated.text())
+        with mock.patch.object(ge, "load_report_facts", side_effect=OSError("bad file")):
+            tab.refresh_report()
+        self.assertIn("Couldn't load the daily report", tab.generated.text())
+
+    def test_report_tab_refreshes_when_cycles_or_health_change(self):
+        tab = app.ReportTab()
+        with mock.patch.object(tab, "refresh_report") as refresh:
+            snap = {"health": None, "cycles": 1.0, "cycles_since": "2026-12-16"}
+            tab.show_state(snap)
+            self.assertEqual(refresh.call_count, 1)
+            tab.show_state({**snap, "cycles": 1.0})
+            self.assertEqual(refresh.call_count, 1)
+            tab.show_state({**snap, "cycles": 1.5})
+            self.assertEqual(refresh.call_count, 2)
+            tab.show_state({**snap, "cycles": 1.5, "health": (58240, 70070)})
+            self.assertEqual(refresh.call_count, 3)
+
+    def test_report_tab_uses_that_day_wording_for_older_days(self):
+        yesterday = (app.date.today() - timedelta(days=1)).isoformat()
+        row = ge.new_daily(yesterday, 80, 30)
+        row.update(coverage_seconds=3600, known_seconds=3600, in_band_seconds=3600,
+                   min_percent=50, max_percent=79, avg_percent=65.0, cycles=0.25)
+        ge.record_daily(row)
+        tab = app.ReportTab()
+        self.assertEqual(tab.today_title.text(), f"Yesterday ({yesterday})")
+        self.assertTrue(tab.tile_cycles.caption.text().startswith("that day"))
+        self.assertIn("Cycles: 0.25 that day", tab.today_summary.text())
+
+    def test_health_tab_explains_when_windows_has_no_health_reading(self):
+        tab = app.HealthTab(lambda _name: None)
+        tab.show_state({"health": None, "cycles": 0.0, "cycles_since": "2026-12-16"})
+        self.assertEqual(tab.now.text(), "–")
+        self.assertIn("No battery health reading", tab.caption.text())
+        self.assertFalse(tab.chart.isVisible())
+        self.assertFalse(tab.waiting.isVisible())
+
+    def test_empty_game_list_shows_guidance_and_buttons_have_tooltips(self):
+        self.assertIn("No games added yet", self.tab.games.accessibleDescription())
+        self.assertIn(".exe", self.tab.games.accessibleDescription())
+        self.assertTrue(self.tab.games.toolTip())
+        self.assertTrue(self.tab.remove_game.toolTip())
+        self.assertIn("game", self.tab.games.toolTip().lower())
+        self.assertTrue(self.tab.protect_on.toolTip())
+        self.assertEqual(self.tab.games.count(), 0)
+        self.assertIsInstance(self.tab.games, app.EmptyList)
+        self.tab.games.grab()  # paints the empty-state text without errors
+
+    def test_view_report_button_switches_to_the_report_tab(self):
+        logger = logging.getLogger("test-ui")
+        logger.addHandler(logging.NullHandler())
+        logger.propagate = False
+        engine = ge.GuardEngine(lambda *_: None, lambda *_: None, lambda *_: None, logger)
+        window = app.MainWindow(engine, app.Bridge())
+        self.addCleanup(window.tray.hide)
+        self.assertIs(window.tabs.currentWidget(), window.status)
+        window.health.view_report.click()
+        self.assertIs(window.tabs.currentWidget(), window.report)
+        labels = [action.text() for action in window.tray.contextMenu().actions()]
+        self.assertIn("Daily report", labels)
+
+    def make_window(self):
+        logger = logging.getLogger("test-ui")
+        logger.addHandler(logging.NullHandler())
+        logger.propagate = False
+        engine = ge.GuardEngine(lambda *_: None, lambda *_: None, lambda *_: None, logger)
+        window = app.MainWindow(engine, app.Bridge())
+        self.addCleanup(window.hide)
+        self.addCleanup(window.tray.hide)
+        return window
+
+    def test_light_and_dark_themes_restyle_the_app(self):
+        self.addCleanup(self.qapp.setStyleSheet, self.qapp.styleSheet())
+        self.addCleanup(self.qapp.setPalette, self.qapp.palette())
+        for dark in (False, True):
+            app.apply_style(self.qapp, dark)
+            colours = mac_ui.theme(self.qapp, dark)
+            self.assertIs(colours["dark"], dark)
+            self.assertEqual(self.qapp.palette().window().color(), colours["window"])
+            self.assertEqual(colours["window"].lightnessF() < 0.5, dark)
+            style = self.qapp.styleSheet()
+            for part in ("QFrame#card", "QPushButton#primaryButton", "QWidget#sidebar"):
+                self.assertIn(part, style)
+            self.assertNotIn("%(", style)
+
+    def test_text_is_readable_in_both_themes(self):
+        def luminance(colour):
+            parts = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+                     for c in colour.getRgbF()[:3]]
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+        for dark in (False, True):
+            t = mac_ui.theme(self.qapp, dark)
+            for ink, paper in (("text", "card"), ("muted", "card"), ("muted", "window"),
+                               ("on_accent", "accent_fill"), ("good", "good_back"),
+                               ("warn", "warn_back"), ("bad", "bad_back"), ("text", "sidebar")):
+                high, low = sorted((luminance(t[ink]), luminance(t[paper])), reverse=True)
+                self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5, (dark, ink, paper))
+
+    def test_sidebar_and_keyboard_change_the_page(self):
+        window = self.make_window()
+        pages = window.tabs
+        self.assertEqual([pages.list.item(i).text() for i in range(pages.list.count())],
+                         ["Status", "Power", "Health", "Report", "Activity", "Settings"])
+        pages.setCurrentWidget(window.report)
+        self.assertEqual(pages.title.text(), "Daily health report")
+        window.show()
+        window.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(window, 2000))
+        QTest.keyClick(window, Qt.Key_Tab, Qt.ControlModifier)
+        self.assertIs(pages.currentWidget(), window.activity)
+        pages.setCurrentWidget(window.settings)
+        QTest.keyClick(window, Qt.Key_PageDown, Qt.ControlModifier)
+        self.assertIs(pages.currentWidget(), window.status)
+
+    def test_red_button_hides_to_the_tray_and_green_maximises(self):
+        window = self.make_window()
+        window.show()
+        lights = window.tabs.lights
+        lights.maximise.click()
+        self.assertTrue(window.isMaximized())
+        lights.maximise.click()
+        self.assertFalse(window.isMaximized())
+        with mock.patch.object(app.QSystemTrayIcon, "showMessage"):
+            lights.close_button.click()
+        self.assertFalse(window.isVisible())
+
+    def test_window_edges_resize_and_the_top_strip_drags(self):
+        window = self.make_window()
+        window.resize(880, 660)
+        window.show()
+        self.assertEqual(window.hit_test(QPoint(1, 1)), 13)
+        self.assertEqual(window.hit_test(QPoint(878, 658)), 17)
+        self.assertEqual(window.hit_test(QPoint(500, 20)), mac_ui.HTCAPTION)
+        self.assertEqual(window.hit_test(QPoint(500, 300)), mac_ui.HTCLIENT)
+        light = window.tabs.lights.close_button
+        self.assertEqual(window.hit_test(light.mapTo(window, light.rect().center())), mac_ui.HTCLIENT)
+
+    def test_switches_work_from_the_label_mouse_and_keyboard(self):
+        self.tab.show()
+        self.addCleanup(self.tab.hide)
+        switch = self.tab.alert_sound
+        label = next(x for x in self.tab.findChildren(app.QLabel) if x.buddy() is switch)
+        self.assertEqual(switch.accessibleName(), label.text())
+        self.assertTrue(switch.isChecked())
+        QTest.mouseClick(label, Qt.LeftButton)
+        self.assertFalse(switch.isChecked())
+        QTest.mouseClick(switch, Qt.LeftButton)
+        self.assertTrue(switch.isChecked())
+        QTest.keyClick(switch, Qt.Key_Space)
+        self.assertFalse(switch.isChecked())
+        for other in self.tab.findChildren(mac_ui.Switch):
+            if other is not self.tab.sign_in:
+                self.assertTrue(other.accessibleName())
 
     def test_settings_controls_are_labelled_for_screen_readers(self):
         buddies = {label.buddy() for label in self.tab.findChildren(app.QLabel)
