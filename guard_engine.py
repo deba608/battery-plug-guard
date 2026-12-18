@@ -13,6 +13,7 @@ import asyncio
 import csv
 import ctypes
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -26,6 +27,8 @@ import battery_plug_guard as core
 
 ACTIVITY_PATH = core.DATA / "activity.jsonl"
 HEALTH_PATH = core.DATA / "battery-health.csv"
+DAILY_HEALTH_PATH = core.DATA / "daily-health.csv"
+REPORT_PATH = core.DATA / "health-report.md"
 
 AUTO, PAUSED, FULL = "auto", "paused", "full"
 FAILURES_BEFORE_ALERT = 3
@@ -35,6 +38,7 @@ SETTLE_SECONDS = 6  # charger power and the plug's watt reading lag behind a swi
 GAME_GRACE_SECONDS = 120  # a restart or a crash should not toggle the plug
 ERROR_RETRY_SECONDS = 15  # pause after an unexpected error before checking again
 ACTIVITY_COMPACT_BYTES = 256_000  # trim activity.jsonl once it grows past this size
+DAILY_SAVE_SECONDS = 300  # how often the current day's stats are saved to state.json
 
 
 # ---------------------------------------------------------------- activity ---
@@ -162,6 +166,145 @@ def load_health(path: Path | None = None) -> list[tuple[str, int, int]]:
     return rows
 
 
+# ----------------------------------------------------------- daily summary ---
+DAILY_FIELDS = (
+    "date", "coverage_seconds", "known_seconds", "min_percent", "max_percent",
+    "avg_percent", "in_band_seconds", "below_limit_seconds", "above_limit_seconds",
+    "allowed_above_seconds", "charging_seconds", "gaming_seconds", "full_charge_seconds",
+    "switches_on", "switches_off", "errors", "cloud_seconds", "cycles",
+    "health_full_mwh", "health_design_mwh", "off_at", "on_at",
+)
+DAILY_SECONDS = (
+    "coverage_seconds", "known_seconds", "in_band_seconds", "below_limit_seconds",
+    "above_limit_seconds", "allowed_above_seconds", "charging_seconds", "gaming_seconds",
+    "full_charge_seconds", "cloud_seconds",
+)
+DAILY_COUNTS = ("switches_on", "switches_off", "errors")
+
+
+def new_daily(day: str, off_at: int = 80, on_at: int = 30) -> dict:
+    """A fresh day's charging statistics."""
+    record = {
+        "date": day, "coverage_seconds": 0.0, "known_seconds": 0.0,
+        "min_percent": None, "max_percent": None, "avg_percent": None,
+        "in_band_seconds": 0.0, "below_limit_seconds": 0.0, "above_limit_seconds": 0.0,
+        "allowed_above_seconds": 0.0, "charging_seconds": 0.0, "gaming_seconds": 0.0,
+        "full_charge_seconds": 0.0, "switches_on": 0, "switches_off": 0, "errors": 0,
+        "cloud_seconds": 0.0, "cycles": 0.0, "health_full_mwh": None,
+        "health_design_mwh": None, "off_at": int(off_at), "on_at": int(on_at),
+    }
+    return record
+
+
+def _clean_daily(raw: dict, path_is_csv: bool = False) -> dict:
+    """Validate one day's stats; raise ValueError if the row is damaged."""
+    if path_is_csv:
+        raw = {key: raw.get(key, "") for key in DAILY_FIELDS}
+    try:
+        day = str(raw["date"])
+        time.strptime(day, "%Y-%m-%d")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("bad date") from exc
+
+    record = new_daily(day)
+    for key in DAILY_SECONDS:
+        value = raw.get(key, 0)
+        number = float(value) if value not in ("", None) else 0.0
+        if not math.isfinite(number) or number < 0:
+            raise ValueError(key)
+        record[key] = number
+    for key in DAILY_COUNTS:
+        value = raw.get(key, 0)
+        number = int(value) if value not in ("", None) else 0
+        if number < 0 or (path_is_csv and str(number) != str(value).strip()):
+            raise ValueError(key)
+        record[key] = number
+    cycles = float(raw.get("cycles", 0) or 0)
+    if not math.isfinite(cycles) or cycles < 0:
+        raise ValueError("cycles")
+    record["cycles"] = cycles
+
+    avg = raw.get("avg_percent", "")
+    if avg not in ("", None):
+        value = float(avg)
+        if not math.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError("avg_percent")
+        record["avg_percent"] = value
+    for key in ("min_percent", "max_percent"):
+        value = raw.get(key, "")
+        if value not in ("", None):
+            number = int(value)
+            if not 0 <= number <= 100:
+                raise ValueError(key)
+            record[key] = number
+    for key in ("off_at", "on_at"):
+        number = int(raw.get(key, 30))
+        if not 0 <= number <= 100:
+            raise ValueError(key)
+        record[key] = number
+    for key in ("health_full_mwh", "health_design_mwh"):
+        value = raw.get(key, "")
+        if value not in ("", None):
+            number = int(value)
+            if number <= 0:
+                raise ValueError(key)
+            record[key] = number
+    return record
+
+
+def load_daily_rows(path: Path | None = None) -> list[dict]:
+    """Return saved daily summaries, oldest first, skipping damaged rows."""
+    path = path or DAILY_HEALTH_PATH
+    if not path.exists():
+        return []
+    rows = []
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                try:
+                    rows.append(_clean_daily(row, path_is_csv=True))
+                except (KeyError, TypeError, ValueError):
+                    continue
+    except OSError:
+        return []
+    rows.sort(key=lambda row: row["date"])
+    return rows
+
+
+def _daily_csv_row(record: dict) -> dict:
+    row = {}
+    for key in DAILY_FIELDS:
+        value = record.get(key)
+        if value is None:
+            row[key] = ""
+        elif key in DAILY_SECONDS:
+            row[key] = int(round(float(value)))
+        elif key == "avg_percent":
+            row[key] = f"{float(value):.2f}"
+        elif key == "cycles":
+            row[key] = f"{float(value):.3f}"
+        else:
+            row[key] = value
+    return row
+
+
+def record_daily(record: dict, path: Path | None = None) -> None:
+    """Save one day's summary, replacing an earlier row for the same day."""
+    path = path or DAILY_HEALTH_PATH
+    if float(record.get("coverage_seconds", 0)) <= 0:
+        return
+    cleaned = _clean_daily(record)
+    rows = {row["date"]: row for row in load_daily_rows(path)}
+    rows[cleaned["date"]] = cleaned
+    temporary = path.with_suffix(".csv.tmp")
+    with temporary.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=DAILY_FIELDS)
+        writer.writeheader()
+        for day in sorted(rows):
+            writer.writerow(_daily_csv_row(rows[day]))
+    os.replace(temporary, path)
+
+
 # ------------------------------------------------------------------- games ---
 class PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
@@ -233,6 +376,21 @@ class GuardEngine:
         self._skip_game = False  # the user turned the charger off during this game
         self._recheck_at: float | None = None  # set after a switch
         self.state.setdefault("cycles_since", time.strftime("%Y-%m-%d"))
+        off_at, on_at = self._limits()
+        today = self._today()
+        self._daily = new_daily(today, off_at, on_at)
+        raw_daily = self.state.get("daily")
+        if isinstance(raw_daily, dict):
+            try:
+                if raw_daily.get("date") == today:
+                    self._daily = _clean_daily(raw_daily)
+                elif isinstance(raw_daily.get("date"), str) and raw_daily["date"] < today:
+                    record_daily(_clean_daily(raw_daily), DAILY_HEALTH_PATH)
+            except (OSError, TypeError, ValueError) as exc:
+                self.log.warning("could not restore daily stats: %r", exc)
+        self.state["daily"] = self._daily
+        self._daily_tick_at: float | None = None
+        self._daily_saved_at = 0.0
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock: asyncio.Lock | None = None
@@ -296,6 +454,90 @@ class GuardEngine:
             return max(15, int(self.cfg["battery"]["interval_seconds"]))
         except (KeyError, TypeError, ValueError):
             return 60
+
+    def _now(self) -> float:
+        return time.monotonic()
+
+    def _today(self) -> str:
+        return time.strftime("%Y-%m-%d")
+
+    def _limits(self) -> tuple[int, int]:
+        try:
+            return int(self.cfg["battery"]["off_at"]), int(self.cfg["battery"]["on_at"])
+        except (KeyError, TypeError, ValueError):
+            return 80, 30
+
+    def _roll_daily_if_needed(self) -> None:
+        """Finalize yesterday's stats and start a fresh record for today."""
+        today = self._today()
+        if self._daily.get("date") == today:
+            return
+        old = self._daily
+        try:
+            if isinstance(old.get("date"), str) and old["date"] < today:
+                record_daily(old, DAILY_HEALTH_PATH)
+        except (OSError, TypeError, ValueError) as exc:
+            self.log.error("could not save daily health stats: %r", exc)
+        off_at, on_at = self._limits()
+        self._daily = new_daily(today, off_at, on_at)
+        self.state["daily"] = self._daily
+        try:
+            core.save_state(self.state)
+        except OSError as exc:
+            self.log.warning("could not save state: %r", exc)
+
+    def _save_daily_state(self, now: float) -> None:
+        try:
+            self.state["daily"] = self._daily
+            core.save_state(self.state)
+            self._daily_saved_at = now
+        except OSError as exc:
+            self.log.warning("could not save daily stats: %r", exc)
+
+    def _track_daily(self, battery: dict) -> None:
+        """Add the time since the last check to today's charging summary."""
+        now = self._now()
+        if self._daily_tick_at is None:
+            dt = 0.0
+        else:
+            # A sleep or shutdown gap is not time the app was watching the battery.
+            dt = min(max(0.0, now - self._daily_tick_at), max(120, self._interval() * 2))
+        self._daily_tick_at = now
+        self._roll_daily_if_needed()
+        day = self._daily
+        off_at, on_at = self._limits()
+        day["off_at"], day["on_at"] = off_at, on_at
+        if dt > 0:
+            day["coverage_seconds"] += dt
+            if battery.get("charging"):
+                day["charging_seconds"] += dt
+            if self.mode == FULL:
+                day["full_charge_seconds"] += dt
+            if self.game and not self._skip_game and self.mode == AUTO:
+                day["gaming_seconds"] += dt
+            percent = battery.get("percent")
+            if isinstance(percent, int) and 0 <= percent <= 100:
+                known = day["known_seconds"]
+                day["known_seconds"] = known + dt
+                average = day["avg_percent"]
+                day["avg_percent"] = (percent if average is None or known <= 0
+                                      else (average * known + percent * dt) / (known + dt))
+                day["min_percent"] = percent if day["min_percent"] is None else min(day["min_percent"], percent)
+                day["max_percent"] = percent if day["max_percent"] is None else max(day["max_percent"], percent)
+                if percent > off_at:
+                    day["above_limit_seconds"] += dt
+                    exempt = (self.mode in (PAUSED, FULL)
+                              or (self.game is not None and not self._skip_game and self.mode == AUTO))
+                    if exempt:
+                        day["allowed_above_seconds"] += dt
+                elif percent <= on_at:
+                    day["below_limit_seconds"] += dt
+                else:
+                    day["in_band_seconds"] += dt
+        if getattr(self.controller, "via_cloud", False):
+            day["cloud_seconds"] += dt
+        if now - self._daily_saved_at >= DAILY_SAVE_SECONDS:
+            self._save_daily_state(now)
 
     async def _wait_for_next_check(self) -> None:
         """Wait for the normal interval, but stop early when a game starts or ends."""
@@ -443,6 +685,7 @@ class GuardEngine:
                 await self._switch(True, "App closed, plug turned on")
             except Exception as exc:  # noqa: BLE001 - still quit
                 self.log.error("could not turn the plug on before quitting: %r", exc)
+        self._save_daily_state(self._now())
         self._stopped.set()
 
     # ---- one check ----
@@ -461,6 +704,7 @@ class GuardEngine:
             if self._recheck_at is not None and time.monotonic() >= self._recheck_at:
                 self._recheck_at = None
             battery = core.read_battery()
+            self._roll_daily_if_needed()
             self._count_discharge(battery["percent"])
             self._check_games()
             actual = await self.controller.state()
@@ -479,6 +723,7 @@ class GuardEngine:
             )
         except Exception as exc:  # noqa: BLE001 - keep controlling after any failure
             await self._failed(exc)
+        self._track_daily(battery)
         self._last_battery = battery
         self._check_low_battery(battery)
         self._publish(battery)
@@ -510,6 +755,9 @@ class GuardEngine:
     async def _switch(self, on: bool, text: str) -> None:
         await self.controller.set_state(on)
         self.plug_on = on
+        self._roll_daily_if_needed()
+        key = "switches_on" if on else "switches_off"
+        self._daily[key] = int(self._daily.get(key, 0)) + 1
         self._recheck_at = time.monotonic() + SETTLE_SECONDS
         if self._energy:
             self._energy = {**self._energy, "watts": None if on else 0.0}
@@ -535,6 +783,8 @@ class GuardEngine:
         self.log.error("check failed: %r", exc)
         await self.controller.reset()
         self.failures += 1
+        self._roll_daily_if_needed()
+        self._daily["errors"] = int(self._daily.get("errors", 0)) + 1
         self.error = friendly_error(exc)
         self._energy = None
         if self.failures == FAILURES_BEFORE_ALERT:
@@ -562,7 +812,10 @@ class GuardEngine:
         if percent is None or percent == last:
             return
         if last is not None and percent < last:
-            self.state["discharged"] = self.state.get("discharged", 0) + last - percent
+            delta = last - percent
+            self.state["discharged"] = self.state.get("discharged", 0) + delta
+            self._roll_daily_if_needed()
+            self._daily["cycles"] = float(self._daily.get("cycles", 0.0)) + delta / 100
         self.state["last_percent"] = percent
         core.save_state(self.state)
 
@@ -608,7 +861,7 @@ class GuardEngine:
         })
 
     async def _refresh_health(self) -> None:
-        today = time.strftime("%Y-%m-%d")
+        today = self._today()
         if self._health_day == today:
             return
         try:
@@ -620,4 +873,7 @@ class GuardEngine:
         self._health = health
         if health:
             record_health(*health)
+            self._roll_daily_if_needed()
+            self._daily["health_full_mwh"], self._daily["health_design_mwh"] = health
+            self._save_daily_state(self._now())
             self._publish(core.read_battery())

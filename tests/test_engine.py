@@ -4,7 +4,9 @@ import json
 import logging
 import sys
 import tempfile
+import time
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -54,6 +56,8 @@ class EngineTest(unittest.TestCase):
             (core, "STATE_PATH", base / "state.json"),
             (ge, "ACTIVITY_PATH", base / "activity.jsonl"),
             (ge, "HEALTH_PATH", base / "health.csv"),
+            (ge, "DAILY_HEALTH_PATH", base / "daily-health.csv"),
+            (ge, "REPORT_PATH", base / "health-report.md"),
             (core, "read_battery", lambda: dict(self.battery)),
             (ge, "running_programs", lambda: self.programs),
         ):
@@ -367,6 +371,114 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         asyncio.run(self.engine._refresh_health())
         self.assertEqual(len(calls), 2)  # recorded once for the day
+
+    def use_clock(self, start=1000.0):
+        now = {"value": start}
+        self.today = time.strftime("%Y-%m-%d")
+        self.tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        self.engine._now = lambda: now["value"]
+        self.engine._today = lambda: self.today
+        return now
+
+    def test_daily_stats_track_band_and_time(self):
+        now = self.use_clock()
+        self.at(60)  # first check starts the clock
+        now["value"] += 60
+        self.at(85)  # above the 80% limit
+        now["value"] += 60
+        self.at(25)  # below the 30% limit
+        now["value"] += 60
+        self.at(55)  # inside the band
+        daily = self.engine._daily
+        self.assertAlmostEqual(daily["coverage_seconds"], 180)
+        self.assertAlmostEqual(daily["above_limit_seconds"], 60)
+        self.assertAlmostEqual(daily["below_limit_seconds"], 60)
+        self.assertAlmostEqual(daily["in_band_seconds"], 60)
+        self.assertEqual(daily["min_percent"], 25)
+        self.assertEqual(daily["max_percent"], 85)
+        self.assertAlmostEqual(daily["avg_percent"], 55)
+        self.assertAlmostEqual(daily["charging_seconds"], 120)
+        self.assertEqual(daily["switches_on"], 1)
+        self.assertEqual(daily["switches_off"], 1)
+
+    def test_daily_stats_finalize_to_csv_on_day_rollover(self):
+        now = self.use_clock()
+        self.at(60)
+        now["value"] += 60
+        self.at(85)
+        self.engine._save_daily_state(now["value"])
+        self.engine._today = lambda: self.tomorrow
+        now["value"] += 60
+        self.at(50)
+        rows = ge.load_daily_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], self.today)
+        self.assertAlmostEqual(rows[0]["coverage_seconds"], 60)
+        self.assertAlmostEqual(rows[0]["above_limit_seconds"], 60)
+        self.assertEqual(self.engine._daily["date"], self.tomorrow)
+
+    def test_daily_stats_survive_a_restart(self):
+        now = self.use_clock()
+        self.at(60)
+        now["value"] += 60
+        self.at(50)
+        self.engine._save_daily_state(now["value"])
+        self.engine = self.make()
+        self.engine._now = lambda: now["value"] + 60
+        self.engine._today = lambda: self.today
+        self.at(40)  # first check after restart starts the clock again
+        now["value"] += 60
+        self.at(40)
+        self.assertAlmostEqual(self.engine._daily["coverage_seconds"], 120)
+        self.assertAlmostEqual(self.engine._daily["in_band_seconds"], 120)
+
+    def test_daily_stats_ignore_a_long_sleep_gap(self):
+        now = self.use_clock()
+        self.at(60)
+        now["value"] += 8 * 3600
+        self.at(60)
+        self.assertLessEqual(self.engine._daily["coverage_seconds"], 120)
+
+    def test_daily_stats_record_cycles_errors_cloud_and_health(self):
+        now = self.use_clock()
+        self.at(70)
+        now["value"] += 60
+        self.at(40)
+        self.assertAlmostEqual(self.engine._daily["cycles"], 0.3)
+        self.engine.controller.via_cloud = True
+        now["value"] += 60
+        self.at(40)
+        self.assertAlmostEqual(self.engine._daily["cloud_seconds"], 60)
+        FakeController.broken = True
+        now["value"] += 60
+        self.at(40)
+        self.assertEqual(self.engine._daily["errors"], 1)
+        original = ge.read_health
+        ge.read_health = lambda: (58240, 70070)
+        self.addCleanup(setattr, ge, "read_health", original)
+        asyncio.run(self.engine._refresh_health())
+        self.assertEqual(self.engine._daily["health_full_mwh"], 58240)
+        self.assertEqual(self.engine._daily["health_design_mwh"], 70070)
+        self.engine._save_daily_state(now["value"])
+        self.engine._today = lambda: self.tomorrow
+        now["value"] += 60
+        self.at(40)
+        row = ge.load_daily_rows()[0]
+        self.assertAlmostEqual(row["cycles"], 0.3)
+        self.assertEqual(row["errors"], 1)
+        self.assertEqual(row["health_full_mwh"], 58240)
+
+    def test_daily_stats_skip_damaged_rows(self):
+        ge.DAILY_HEALTH_PATH.write_text(
+            "date,coverage_seconds,known_seconds,min_percent,max_percent,avg_percent,"
+            "in_band_seconds,below_limit_seconds,above_limit_seconds,allowed_above_seconds,"
+            "charging_seconds,gaming_seconds,full_charge_seconds,switches_on,switches_off,"
+            "errors,cloud_seconds,cycles,health_full_mwh,health_design_mwh,off_at,on_at\n"
+            "not-a-date,60,60,50,60,55,60,0,0,0,0,0,0,0,0,0,0,0,,,80,30\n"
+            "2026-12-18,60,60,50,60,55,60,0,0,0,0,0,0,0,0,0,0,0,,,80,30\n"
+            "2026-12-19,bad,60,50,60,55,60,0,0,0,0,0,0,0,0,0,0,0,,,80,30\n",
+            encoding="utf-8")
+        self.assertEqual([row["date"] for row in ge.load_daily_rows()], ["2026-12-18"])
 
     def test_activity_skips_damaged_lines(self):
         self.at(80)
