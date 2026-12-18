@@ -237,7 +237,8 @@ cost.
 
 The chart above uses sample data. Yours starts after two days of readings. Windows
 estimates health, so single readings can move by several percent; watch the trend over
-months. The cycle count is also an estimate, counted from when the app first ran.
+months. The cycle count is also an estimate, counted from when the app first ran. Use
+**Reset cycle count** after replacing the battery to start counting again.
 
 ### Without the window
 

@@ -736,18 +736,27 @@ class HealthChart(QWidget):
 
 
 class HealthTab(QWidget):
-    def __init__(self):
+    def __init__(self, command):
         super().__init__()
         self._shown = None
+        self._command = command
         self.now = big_label()
         self.caption = QLabel("Reading the battery…")
         self.chart = HealthChart()
         self.waiting = QLabel()
         self.waiting.setWordWrap(True)
         self.cycles = QLabel("–")
+        self.reset_cycles = QPushButton("Reset cycle count")
+        self.reset_cycles.setToolTip(
+            "Start counting cycles from zero, for example after replacing the battery")
+        self.reset_cycles.clicked.connect(self.reset_cycle_count)
+        cycle_row = QHBoxLayout()
+        cycle_row.addWidget(self.cycles)
+        cycle_row.addStretch()
+        cycle_row.addWidget(self.reset_cycles)
         details = QFormLayout()
         details.setHorizontalSpacing(28)
-        details.addRow("Estimated cycles", self.cycles)
+        details.addRow("Estimated cycles", cycle_row)
         note = QLabel("Windows estimates health, so it can move by several percent from day to day. "
                       "Watch the trend over months. One cycle is 100% of battery use, added up.")
         note.setWordWrap(True)
@@ -764,6 +773,15 @@ class HealthTab(QWidget):
         layout.addWidget(note)
         layout.addStretch()
         self.chart.hide()
+
+    def reset_cycle_count(self) -> None:
+        answer = QMessageBox.question(
+            self, "Reset cycle count?",
+            "Start the estimated cycle count from zero? Do this after replacing the battery.",
+            QMessageBox.StandardButton.Reset | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Reset:
+            self._command("reset_cycles")
 
     def show_state(self, snap: dict) -> None:
         self.cycles.setText(f"{snap['cycles']:.1f} since {nice_date(snap['cycles_since'])}")
@@ -1209,7 +1227,7 @@ class MainWindow(QMainWindow):
 
         self.status = StatusTab(self.command)
         self.power = PowerTab()
-        self.health = HealthTab()
+        self.health = HealthTab(self.command)
         self.activity = ActivityTab()
         self.settings = SettingsTab()
         self.settings.saved.connect(lambda: self.command("reload"))

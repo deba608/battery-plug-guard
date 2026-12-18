@@ -211,6 +211,18 @@ class AppTest(unittest.TestCase):
             window._notify_switch({"kind": "on", "text": "Plug turned on"})
             self.assertEqual(len(shown), 2)  # and switches off
 
+    def test_reset_cycle_count_asks_before_resetting(self):
+        commands = []
+        tab = app.HealthTab(commands.append)
+        with mock.patch.object(app.QMessageBox, "question",
+                               return_value=app.QMessageBox.StandardButton.Reset):
+            tab.reset_cycles.click()
+        self.assertEqual(commands, ["reset_cycles"])
+        with mock.patch.object(app.QMessageBox, "question",
+                               return_value=app.QMessageBox.StandardButton.Cancel):
+            tab.reset_cycles.click()
+        self.assertEqual(commands, ["reset_cycles"])
+
     def test_status_text_prioritises_config_problems(self):
         snap = {"config_error": "Settings problem: something", "error": "Can't reach the plug",
                 "mode": ge.AUTO, "plug_on": False, "dry_run": False, "off_at": 80, "on_at": 30}

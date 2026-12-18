@@ -407,6 +407,14 @@ class GuardEngine:
         await self.controller.reset()  # connections do not survive sleep
         await self.tick()
 
+    async def _do_reset_cycles(self) -> None:
+        """Start the estimated cycle count again, for example after a battery replacement."""
+        self.state["discharged"] = 0
+        self.state["cycles_since"] = time.strftime("%Y-%m-%d")
+        core.save_state(self.state)
+        self._event("user", "You reset the cycle count")
+        await self.tick()
+
     async def _do_protect(self) -> None:
         """The laptop is about to sleep or shut down and cannot switch the plug later."""
         battery_cfg = self.cfg["battery"]

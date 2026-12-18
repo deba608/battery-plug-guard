@@ -325,6 +325,16 @@ class EngineTest(unittest.TestCase):
         self.at(20)
         self.assertEqual(self.snapshots[-1]["cycles"], 1.0)
 
+    def test_reset_cycles_starts_counting_from_zero(self):
+        for percent in (80, 40):
+            self.at(percent)
+        self.assertEqual(self.snapshots[-1]["cycles"], 0.4)
+        self.do("reset_cycles")
+        self.assertEqual(self.snapshots[-1]["cycles"], 0.0)
+        self.assertIn("reset", self.events[-1]["text"].lower())
+        self.at(30)
+        self.assertEqual(self.snapshots[-1]["cycles"], 0.1)
+
     def test_health_history_skips_bad_rows(self):
         ge.HEALTH_PATH.write_text("date,full_charge_mwh,design_mwh\n2026-12-16,58240,70070\n"
                                   "2026-12-17,oops,70070\n2026-12", encoding="utf-8")
