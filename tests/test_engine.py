@@ -178,6 +178,22 @@ class EngineTest(unittest.TestCase):
         self.do("protect")
         self.assertTrue(FakeController.on)
 
+    def test_keep_limit_sleep_turns_off_a_charging_plug(self):
+        self.write_config(battery={"keep_limit_sleep": True})
+        self.engine = self.make()
+        self.at(50)  # between the limits: the charger stays on and charges
+        self.assertTrue(FakeController.on)
+        switches = FakeController.switches
+        self.do("protect")
+        self.assertFalse(FakeController.on)
+        self.assertEqual(FakeController.switches, switches + 1)
+        self.at(50)  # the plug stays off after waking until the battery is low
+        self.assertFalse(FakeController.on)
+        self.at(30)
+        self.do("protect")
+        self.assertTrue(FakeController.on)
+        self.assertEqual(FakeController.switches, switches + 2)  # off at sleep, on again at 30%
+
     def test_quit_turns_plug_on(self):
         self.at(80)
 

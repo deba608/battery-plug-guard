@@ -411,12 +411,18 @@ class GuardEngine:
         """The laptop is about to sleep or shut down and cannot switch the plug later."""
         battery_cfg = self.cfg["battery"]
         percent = core.read_battery()["percent"]
-        if percent is None or self.plug_on:
+        if percent is None:
             return
         if bool(battery_cfg.get("keep_limit_sleep", False)):
-            # Keep the cap: let the laptop sleep on battery and only charge if it is low.
-            if percent <= int(battery_cfg["on_at"]):
-                await self._switch(True, f"Battery {percent}% before sleep or shutdown, plug turned on")
+            # Keep the cap: the plug stays off through sleep and only charges if the battery is low,
+            # even if the charger was on and charging when sleep started.
+            want = percent <= int(battery_cfg["on_at"])
+            if self.plug_on is not want:
+                await self._switch(
+                    want, f"Battery {percent}% before sleep or shutdown, "
+                          f"plug turned {'on' if want else 'off'} to keep the limit")
+            return
+        if self.plug_on:
             return
         limit = int(battery_cfg.get("protect_below", 0))
         if percent >= limit:
