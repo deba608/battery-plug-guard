@@ -735,10 +735,20 @@ class HealthChart(QWidget):
         self.update()
 
 
+def report_summary(text: str) -> str:
+    """Pick the routine and battery-effect verdicts out of the markdown report."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("- **Routine:") or line.startswith("- **Battery effect:"):
+            lines.append(line[2:].replace("**", ""))
+    return "\n".join(lines) if lines else "Open the full report for details."
+
+
 class HealthTab(QWidget):
     def __init__(self, command):
         super().__init__()
         self._shown = None
+        self._report_key = None
         self._command = command
         self.now = big_label()
         self.caption = QLabel("Reading the battery…")
@@ -761,6 +771,17 @@ class HealthTab(QWidget):
                       "Watch the trend over months. One cycle is 100% of battery use, added up.")
         note.setWordWrap(True)
 
+        self.report = QLabel("Preparing the daily report…")
+        self.report.setWordWrap(True)
+        self.report.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.report.setAccessibleName("Daily health report summary")
+        self.open_report = QPushButton("Open full report")
+        self.open_report.setToolTip("Open health-report.md in your default viewer")
+        self.open_report.clicked.connect(self.open_full_report)
+        report_row = QHBoxLayout()
+        report_row.addWidget(self.report, 1)
+        report_row.addWidget(self.open_report, 0, Qt.AlignTop)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.addWidget(self.now)
@@ -770,9 +791,32 @@ class HealthTab(QWidget):
         layout.addWidget(self.waiting)
         layout.addSpacing(8)
         layout.addLayout(details)
+        layout.addSpacing(8)
+        layout.addLayout(report_row)
         layout.addWidget(note)
         layout.addStretch()
         self.chart.hide()
+        self._refresh_report()
+
+    def _refresh_report(self) -> None:
+        try:
+            text = ge.write_report()
+        except Exception as exc:  # noqa: BLE001 - keep the tab usable
+            self.report.setText(f"Couldn't write the daily report: {exc}")
+            return
+        self.report.setText(report_summary(text))
+
+    def open_full_report(self) -> None:
+        try:
+            ge.write_report()
+        except Exception as exc:  # noqa: BLE001 - explain instead of failing silently
+            self.report.setText(f"Couldn't write the daily report: {exc}")
+            return
+        open_report_file()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_report()
 
     def reset_cycle_count(self) -> None:
         answer = QMessageBox.question(
@@ -781,10 +825,15 @@ class HealthTab(QWidget):
             QMessageBox.StandardButton.Reset | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer == QMessageBox.StandardButton.Reset:
+            self._report_key = None
             self._command("reset_cycles")
 
     def show_state(self, snap: dict) -> None:
         self.cycles.setText(f"{snap['cycles']:.1f} since {nice_date(snap['cycles_since'])}")
+        report_key = (bool(snap["health"]), date.today(), snap["cycles_since"])
+        if report_key != self._report_key:
+            self._report_key = report_key
+            self._refresh_report()
         if not snap["health"]:
             return
         full, design = snap["health"]
@@ -1171,6 +1220,10 @@ class SettingsTab(QWidget):
 
 def open_log_file() -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(core.LOG_PATH)))
+
+
+def open_report_file() -> None:
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(ge.REPORT_PATH)))
 
 
 # -------------------------------------------------------------------- app ----

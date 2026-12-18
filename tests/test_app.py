@@ -31,6 +31,10 @@ class AppTest(unittest.TestCase):
         for module, name, value in (
             (core, "CONFIG_PATH", base / "config.json"),
             (core, "STATE_PATH", base / "state.json"),
+            (ge, "ACTIVITY_PATH", base / "activity.jsonl"),
+            (ge, "HEALTH_PATH", base / "battery-health.csv"),
+            (ge, "DAILY_HEALTH_PATH", base / "daily-health.csv"),
+            (ge, "REPORT_PATH", base / "health-report.md"),
         ):
             original = getattr(module, name)
             self.addCleanup(setattr, module, name, original)
@@ -222,6 +226,33 @@ class AppTest(unittest.TestCase):
                                return_value=app.QMessageBox.StandardButton.Cancel):
             tab.reset_cycles.click()
         self.assertEqual(commands, ["reset_cycles"])
+
+    def test_health_tab_shows_daily_report_and_opens_the_file(self):
+        row = ge.new_daily("2026-12-18", 80, 30)
+        row.update(coverage_seconds=13 * 3600, known_seconds=13 * 3600,
+                   in_band_seconds=13 * 3600, min_percent=40, max_percent=79,
+                   avg_percent=60.0, cycles=0.25)
+        ge.record_daily(row)
+        ge.HEALTH_PATH.write_text("date,full_charge_mwh,design_mwh\n"
+                                  "2026-12-18,58240,70070\n", encoding="utf-8")
+        tab = app.HealthTab(lambda _name: None)
+        self.assertIn("Routine:", tab.report.text())
+        self.assertIn("Battery effect:", tab.report.text())
+        snap = {"cycles": 3.48, "cycles_since": "2026-12-16", "health": (58240, 70070)}
+        tab.show_state(snap)
+        self.assertIn("WORKING", tab.report.text())
+        self.assertTrue(ge.REPORT_PATH.exists())
+        self.assertIn("daily health report", ge.REPORT_PATH.read_text(encoding="utf-8"))
+        opened = []
+        with mock.patch.object(app, "open_report_file", lambda: opened.append(ge.REPORT_PATH)):
+            tab.open_report.click()
+        self.assertEqual(opened, [ge.REPORT_PATH])
+
+    def test_health_tab_explains_a_report_write_failure(self):
+        tab = app.HealthTab(lambda _name: None)
+        with mock.patch.object(ge, "write_report", side_effect=OSError("disk full")):
+            tab.open_report.click()
+        self.assertIn("disk full", tab.report.text())
 
     def test_settings_controls_are_labelled_for_screen_readers(self):
         buddies = {label.buddy() for label in self.tab.findChildren(app.QLabel)
