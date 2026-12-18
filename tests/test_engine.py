@@ -468,6 +468,28 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(row["errors"], 1)
         self.assertEqual(row["health_full_mwh"], 58240)
 
+    def test_engine_writes_daily_csv_and_report(self):
+        self.write_config(battery={"interval_seconds": 3600})
+        self.engine = self.make()
+        now = self.use_clock()
+        self.at(60)
+        for _ in range(13):
+            now["value"] += 3600
+            self.at(60)
+        self.engine._save_daily_state(now["value"])
+        self.assertTrue(ge.DAILY_HEALTH_PATH.exists())
+        self.engine._today = lambda: self.tomorrow
+        now["value"] += 3600
+        self.at(45)
+        text = ge.REPORT_PATH.read_text(encoding="utf-8")
+        self.assertIn("Battery Plug Guard", text)
+        self.assertIn("Routine: WORKING", text)
+        self.assertIn("Battery effect:", text)
+        rows = ge.load_daily_rows()
+        self.assertEqual([row["date"] for row in rows], [self.today, self.tomorrow])
+        self.assertAlmostEqual(rows[0]["coverage_seconds"], 13 * 3600)
+        self.assertAlmostEqual(rows[1]["coverage_seconds"], 3600)
+
     def test_daily_stats_skip_damaged_rows(self):
         ge.DAILY_HEALTH_PATH.write_text(
             "date,coverage_seconds,known_seconds,min_percent,max_percent,avg_percent,"
