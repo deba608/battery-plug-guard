@@ -23,6 +23,7 @@ import ctypes
 import json
 import logging
 import logging.handlers
+import math
 import os
 import sys
 import time
@@ -141,11 +142,16 @@ def validate_config(cfg: dict) -> str | None:
     plug = cfg.get("plug")
     if not isinstance(plug, dict) or not isinstance(plug.get("host"), str) or not plug["host"].strip():
         return "Plug IP address (plug.host) is missing in config.json."
+    parts = plug["host"].strip().split(".")
+    if len(parts) != 4 or not all(p.isascii() and p.isdigit() and int(p) <= 255 for p in parts):
+        return "Plug IP address (plug.host) must look like 192.168.1.50."
     mac = plug.get("mac", "")
     if not isinstance(mac, str) or (mac.strip() and len(normalize_mac(mac)) != 12):
         return "The plug MAC address (plug.mac) needs 12 letters and numbers, or leave it empty."
     if not isinstance(plug.get("cloud", False), bool):
         return "plug.cloud in config.json must be true or false, without quotes."
+    if plug.get("backend", "auto") not in ("auto", "kasa", "plugp100"):
+        return "plug.backend in config.json must be auto, kasa or plugp100."
     battery = cfg.get("battery")
     if not isinstance(battery, dict):
         return "The battery section is missing in config.json."
@@ -156,12 +162,13 @@ def validate_config(cfg: dict) -> str | None:
         if value is None or not 0 <= value <= 100:
             return f"{label} must be a whole number from 0 to 100."
         limits[key] = value
-    if limits["off_at"] <= limits["on_at"]:
-        return (f"Stop charging ({limits['off_at']}%) must be above start charging "
+    if limits["off_at"] - limits["on_at"] < 5:
+        return (f"Stop charging ({limits['off_at']}%) must be at least 5% above start charging "
                 f"({limits['on_at']}%) in config.json.")
     interval = whole(battery.get("interval_seconds", 60))
-    if interval is None or interval < 1:
-        return "Check interval (battery.interval_seconds) must be a whole number of seconds, 1 or more."
+    if interval is None or not 15 <= interval <= 3600:
+        return ("Check interval (battery.interval_seconds) must be a whole number of seconds "
+                "from 15 to 3600.")
     settle = whole(battery.get("settle_seconds", 20))
     if settle is None or settle < 0:
         return "battery.settle_seconds must be a whole number, 0 or more."
@@ -178,10 +185,12 @@ def validate_config(cfg: dict) -> str | None:
     if not isinstance(power, dict):
         return "The power section in config.json must be an object."
     rate = power.get("rate", 0)
-    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate < 0:
+    if (isinstance(rate, bool) or not isinstance(rate, (int, float))
+            or not math.isfinite(rate) or rate < 0):
         return "Electricity rate (power.rate) must be a number, 0 or more."
-    if not isinstance(power.get("currency", ""), str):
-        return "power.currency must be text, for example the currency symbol."
+    currency = power.get("currency", "")
+    if not isinstance(currency, str) or not currency.strip() or len(currency.strip()) > 4:
+        return "power.currency must be a short symbol, for example \u20b9 or $."
     notifications = cfg.get("notifications", {})
     if not isinstance(notifications, dict):
         return "The notifications section in config.json must be an object."

@@ -43,6 +43,39 @@ class ConfigTest(unittest.TestCase):
         cfg["battery"]["keep_limit_sleep"] = "yes"
         self.assertIn("keep_limit_sleep", core.validate_config(cfg))
 
+    def test_limits_need_a_five_point_gap(self):
+        self.cfg["battery"].update(off_at=34, on_at=30)
+        self.assertIn("5%", core.validate_config(self.cfg))
+        self.cfg["battery"].update(off_at=35, on_at=30)
+        self.assertIsNone(core.validate_config(self.cfg))
+
+    def test_interval_matches_the_app_range(self):
+        for bad in (14, 3601):
+            cfg = copy.deepcopy(self.cfg)
+            cfg["battery"]["interval_seconds"] = bad
+            self.assertIsNotNone(core.validate_config(cfg), bad)
+        self.cfg["battery"]["interval_seconds"] = 15
+        self.assertIsNone(core.validate_config(self.cfg))
+
+    def test_host_and_backend_are_checked(self):
+        for host in ("", "not-an-ip", "999.1.1.1", "1.2.3", "1.2.3.\u00b2"):
+            cfg = copy.deepcopy(self.cfg)
+            cfg["plug"]["host"] = host
+            self.assertIsNotNone(core.validate_config(cfg), host)
+        cfg = copy.deepcopy(self.cfg)
+        cfg["plug"]["backend"] = "telnet"
+        self.assertIn("backend", core.validate_config(cfg))
+
+    def test_rate_must_be_finite_and_currency_short_text(self):
+        for bad in (float("nan"), float("inf"), -1):
+            cfg = copy.deepcopy(self.cfg)
+            cfg["power"]["rate"] = bad
+            self.assertIsNotNone(core.validate_config(cfg), bad)
+        for bad in ("", "   ", "rupees"):
+            cfg = copy.deepcopy(self.cfg)
+            cfg["power"]["currency"] = bad
+            self.assertIsNotNone(core.validate_config(cfg), bad)
+
     def test_notifications_must_be_booleans(self):
         self.assertIsNone(core.validate_config(self.cfg))
         cfg = copy.deepcopy(self.cfg)
