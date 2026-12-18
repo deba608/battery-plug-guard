@@ -70,7 +70,7 @@ Tested with:
 |---|---|
 | Laptop | Victus by HP 16.1", Windows 11, Python 3.14 |
 | Plug | Tapo P110, hardware 1.20, firmware 1.4.3 |
-| Libraries | plugp100 6.0.2, PySide6 6.12.1 |
+| Libraries | python-kasa 0.13.0, plugp100 6.0.2, PySide6 6.12.1 |
 
 Other Tapo and Kasa plugs may work but have not been tested.
 

@@ -5,7 +5,9 @@ Set-Location $PSScriptRoot
 $build = Join-Path $PSScriptRoot 'build'
 $python = Join-Path $build 'venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { python -m venv (Join-Path $build 'venv') }
-& $python -m pip install --quiet --disable-pip-version-check -r requirements.txt pyinstaller
+# PyInstaller is pinned so a release .exe can be rebuilt the same way later.
+& $python -m pip install --quiet --disable-pip-version-check -r requirements.txt `
+    pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the libraries' }
 
 & $python tools\collect_licenses.py (Join-Path $build 'THIRD-PARTY-LICENSES.txt')
