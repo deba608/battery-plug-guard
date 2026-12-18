@@ -196,7 +196,8 @@ The app notifies you if the plug stops responding, or if the battery is at the l
 limit and not charging, and plays a sound so the alert is not missed when Windows Focus
 Assist hides notifications. You can turn the sound off, or ask for a notification each
 time the plug switches, in **Settings**. It saves one battery health reading a day to
-`battery-health.csv`.
+`battery-health.csv`, a daily charging summary to `daily-health.csv`, and a readable
+report to `health-report.md`.
 
 The `.exe` keeps its settings and logs in `%LOCALAPPDATA%\Battery Plug Guard`. To remove
 it, untick the sign-in option, quit the app, then delete the `.exe` and that folder.
@@ -239,6 +240,30 @@ The chart above uses sample data. Yours starts after two days of readings. Windo
 estimates health, so single readings can move by several percent; watch the trend over
 months. The cycle count is also an estimate, counted from when the app first ran. Use
 **Reset cycle count** after replacing the battery to start counting again.
+
+### Daily report
+
+The **Health** tab shows a short daily report with two verdicts, and **Open full report**
+opens `health-report.md` with the details for today (or the last recorded day) and the
+last 7 days:
+
+- **Routine** — whether the charge band is being followed: time inside the band, time
+  above the limit outside gaming mode, paused limit or one-time full charge, charging
+  time, plug switches, errors and cloud fallback. It needs at least 12 hours of recorded
+  coverage in the week to judge. This verdict is available right away.
+- **Battery effect** — whether the estimated capacity is changing. It compares the
+  latest 7-day median with your starting baseline, smoothing noisy single-day readings.
+  It says **too early to tell** until about 28 days of readings, then reports stable,
+  improving, declining slowly, or **check reading** if a single day jumps by 3 points or
+  the 7-day median drops 2 points against 30 days ago (5 points against 90 days ago).
+  A check reading is a prompt to calibrate the battery and compare another tool, not a
+  diagnosis.
+
+Gaming mode, a paused limit and a one-time full charge are reported separately and do
+not count as routine failures. App sleep/off gaps are not counted as coverage. The
+report tracks observations over time; battery age, heat and load also affect health, so
+it cannot prove that the 30–80% routine caused a particular change. Use the 7-day median
+and look at the trend over months rather than one day.
 
 ### Without the window
 
