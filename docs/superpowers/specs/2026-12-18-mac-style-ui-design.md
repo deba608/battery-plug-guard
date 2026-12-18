@@ -28,6 +28,18 @@ without changing what it does. Approved on 2026-12-18.
 **Must not change:** charging logic, saved settings, existing wording of messages, keyboard use
 (including Ctrl+Tab between pages) and screen-reader labels.
 
+## Second pass: motion, materials and spacing
+
+- **Sidebar:** a floating glass panel tinted by the blurred wallpaper, with a sliding highlight and
+  shaded icon tiles. The tint is painted by the app, because real window transparency would cost the
+  native frame, shadow and snapping.
+- **Motion:** pages cross-fade, the battery fills, the health chart draws itself, switches stretch
+  while pressed. All of it stops with the Windows **Animation effects** setting.
+- **Scrolling:** wheel steps glide; thin scroll bars fade away and take no layout width.
+- **Alerts:** Mac-style, with the window dimmed behind. Cancel stays the default.
+- **Tray:** a click opens a small panel; a double-click opens the window.
+- **Spacing:** one grid (`MARGIN`, `INSET`, `GAP` in `mac_ui.py`). Main buttons sit bottom right.
+
 ## Plan
 
 1. `mac_ui.py`: theme, stylesheet, `Switch`, spin boxes, `Group` rows, `SidebarPages`,

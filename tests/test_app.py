@@ -13,13 +13,15 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import battery_plug_guard as core  # noqa: E402
 import battery_plug_app as app  # noqa: E402
 import guard_engine as ge  # noqa: E402
+import mac_dialogs  # noqa: E402
+import mac_effects  # noqa: E402
 import mac_ui  # noqa: E402
 
 
@@ -222,16 +224,14 @@ class AppTest(unittest.TestCase):
     def test_reset_cycle_count_asks_before_resetting(self):
         commands = []
         tab = app.HealthTab(commands.append)
-        with mock.patch.object(app.QMessageBox, "question",
-                               return_value=app.QMessageBox.StandardButton.Reset):
+        with mock.patch.object(app, "ask", return_value=True):
             tab.reset_cycles.click()
         self.assertEqual(commands, ["reset_cycles"])
-        with mock.patch.object(app.QMessageBox, "question",
-                               return_value=app.QMessageBox.StandardButton.Cancel):
+        with mock.patch.object(app, "ask", return_value=False):
             tab.reset_cycles.click()
         self.assertEqual(commands, ["reset_cycles"])
 
-    def test_health_tab_shows_daily_report_and_opens_the_file(self):
+    def test_health_tab_shows_the_daily_report_summary(self):
         row = ge.new_daily("2026-12-18", 80, 30)
         row.update(coverage_seconds=13 * 3600, known_seconds=13 * 3600,
                    in_band_seconds=13 * 3600, min_percent=40, max_percent=79,
@@ -247,15 +247,15 @@ class AppTest(unittest.TestCase):
         self.assertIn("WORKING", tab.report.text())
         self.assertTrue(ge.REPORT_PATH.exists())
         self.assertIn("daily health report", ge.REPORT_PATH.read_text(encoding="utf-8"))
-        opened = []
-        with mock.patch.object(app, "open_report_file", lambda: opened.append(ge.REPORT_PATH)):
-            tab.open_report.click()
-        self.assertEqual(opened, [ge.REPORT_PATH])
+        texts = [button.text() for page in (tab, app.ReportTab())
+                 for button in page.findChildren(app.QPushButton)]
+        self.assertIn("View daily report", texts)
+        self.assertNotIn("Open report file", texts)  # reports are read inside the app
 
     def test_health_tab_explains_a_report_write_failure(self):
         tab = app.HealthTab(lambda _name: None)
         with mock.patch.object(ge, "write_report", side_effect=OSError("disk full")):
-            tab.open_report.click()
+            tab.show_state({"cycles": 1.0, "cycles_since": "2026-12-16", "health": None})
         self.assertIn("disk full", tab.report.text())
 
     def write_sample_report_data(self):
@@ -281,6 +281,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual(tab.today_title.text(), f"Today so far ({today})")
         self.assertEqual(tab.tile_coverage.value.text(), "13 h")
         self.assertEqual(tab.tile_band.value.text(), "100%")
+        self.assertEqual(tab.tile_band.caption.text(), "0% below · 0% above")
         self.assertEqual(tab.tile_cycles.value.text(), "0.25")
         self.assertIn("3.48 in total", tab.today_summary.text())
         self.assertEqual(tab.week_days.value.text(), "1 / 7")
@@ -299,7 +300,7 @@ class AppTest(unittest.TestCase):
         self.assertIn("No daily stats in the last 7 days", tab.week_summary.text())
         self.assertIn("No battery health readings yet", tab.health_note.text())
         with mock.patch.object(ge, "write_report", side_effect=OSError("disk full")):
-            tab.open_file.click()
+            tab.refresh.click()
         self.assertIn("disk full", tab.generated.text())
         with mock.patch.object(ge, "load_report_facts", side_effect=OSError("bad file")):
             tab.refresh_report()
@@ -374,14 +375,16 @@ class AppTest(unittest.TestCase):
     def test_light_and_dark_themes_restyle_the_app(self):
         self.addCleanup(self.qapp.setStyleSheet, self.qapp.styleSheet())
         self.addCleanup(self.qapp.setPalette, self.qapp.palette())
+        self.addCleanup(self.qapp.setProperty, "forcedDark", None)
         for dark in (False, True):
             app.apply_style(self.qapp, dark)
             colours = mac_ui.theme(self.qapp, dark)
             self.assertIs(colours["dark"], dark)
+            self.assertIs(mac_ui.theme(self.qapp)["dark"], dark)  # what painted parts ask for
             self.assertEqual(self.qapp.palette().window().color(), colours["window"])
             self.assertEqual(colours["window"].lightnessF() < 0.5, dark)
             style = self.qapp.styleSheet()
-            for part in ("QFrame#card", "QPushButton#primaryButton", "QWidget#sidebar"):
+            for part in ("QFrame#card", "QPushButton#primaryButton", "QPushButton#menuRow"):
                 self.assertIn(part, style)
             self.assertNotIn("%(", style)
 
@@ -426,6 +429,69 @@ class AppTest(unittest.TestCase):
         with mock.patch.object(app.QSystemTrayIcon, "showMessage"):
             lights.close_button.click()
         self.assertFalse(window.isVisible())
+
+    def test_alert_confirms_only_from_its_named_button(self):
+        for press, expected in ((lambda a: QTest.keyClick(a, Qt.Key_Escape), False),
+                                (lambda a: QTest.keyClick(a.cancel, Qt.Key_Return), False),
+                                (lambda a: a.confirm.click(), True)):
+            QTimer.singleShot(100, lambda press=press: press(self.qapp.activeModalWidget()))
+            self.assertIs(mac_dialogs.ask(None, "Sure?", "This cannot be undone.", "Reset"), expected)
+
+    def test_tray_panel_mirrors_the_status_page_and_pauses_the_limit(self):
+        window = self.make_window()
+        window.engine.cfg = core.load_config(core.CONFIG_PATH)
+        snap = {"percent": 52, "on_at": 30, "off_at": 80, "error": None, "mode": ge.AUTO,
+                "charging": False, "plug_on": False, "ac": False, "dry_run": False, "energy": None, "game": None,
+                "rate": 0, "currency": "$", "health": None, "cycles": 1.0,
+                "cycles_since": "2026-12-16", "checked": time.time()}
+        window.show_state(snap)
+        panel = window.panel
+        self.assertEqual(panel.percent.text(), "52%")
+        self.assertTrue(panel.limit.isChecked())
+        self.assertEqual(panel.charge.text(), "Turn charger on")
+        self.assertTrue(panel.charge.isEnabled())
+        with mock.patch.object(window.engine, "call") as call:
+            panel.limit.click()
+            call.assert_called_once_with("pause")
+            self.assertFalse(panel.limit.isEnabled())  # until the engine answers
+            self.assertFalse(panel.limit.isChecked())
+            window.show_state({**snap, "mode": ge.PAUSED})
+            self.assertFalse(panel.limit.isChecked())
+            panel.limit.click()
+            call.assert_called_with("resume")
+
+    def test_tray_panel_stays_on_screen_wherever_the_taskbar_is(self):
+        panel = self.make_window().panel
+        panel.setFixedHeight(340)
+        area = self.qapp.primaryScreen().availableGeometry()
+        edge = mac_dialogs.SHADOW
+        for corner in (area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight()):
+            place = QRect(panel.place(QRect(corner, QSize(1, 1))), panel.size())
+            self.assertTrue(area.contains(place.adjusted(edge, edge, -edge, -edge)), corner)
+
+    def test_pages_settle_in_place_after_quick_changes(self):
+        window = self.make_window()
+        window.show()
+        for row in (1, 2, 5, 0, 3):
+            window.tabs.list.setCurrentRow(row)
+            QTest.qWait(30)
+        QTest.qWait(400)
+        self.assertIs(window.tabs.currentWidget(), window.report)
+        self.assertEqual(window.report.pos(), QPoint(0, 0))
+        self.assertFalse(window.tabs.stack.ghost.isVisible())
+
+    def test_glass_works_without_a_readable_wallpaper(self):
+        window = self.make_window()
+        for path in (None, Path("missing.jpg"), core.CONFIG_PATH):  # the last is not a picture
+            with mock.patch.object(mac_effects.Wallpaper, "path", staticmethod(lambda path=path: path)):
+                self.assertIsNone(mac_effects.Wallpaper.blurred(QSize(1920, 1080)))
+                self.assertFalse(window.tabs.sidebar.grab().isNull())
+
+    def test_window_opens_whole_and_centred_on_the_main_screen(self):
+        window = self.make_window()
+        window.show()
+        area = self.qapp.primaryScreen().availableGeometry()
+        self.assertTrue(area.contains(window.geometry()) or area.width() < 740 or area.height() < 520)
 
     def test_window_edges_resize_and_the_top_strip_drags(self):
         window = self.make_window()

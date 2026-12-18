@@ -145,7 +145,7 @@ above, the plug turns off straight away.
 
 To start it at every login:
 
-- **With the `.exe`:** tick **Start in the tray when I sign in to Windows** in Settings
+- **With the `.exe`:** turn on **Start in the tray when I sign in to Windows** in Settings
   and save.
 - **From source:** right-click the tray icon, choose **Quit**, then run the commands
   below. They also add a Desktop shortcut.
@@ -169,7 +169,8 @@ charging starts, stops and while it continues; turning off **Animation effects**
 Windows stops this. Windows may
 hide new icons behind the **^** arrow; drag it next to the clock to keep it visible.
 
-Click the icon to open the window, or right-click it for these actions:
+Click the icon for a quick panel with the battery level, a charge limit switch and the
+charging buttons. Double-click it to open the window, or right-click it for these actions:
 
 | Action | What it does |
 |---|---|
@@ -180,7 +181,11 @@ Click the icon to open the window, or right-click it for these actions:
 
 The window has a Mac-style look that follows the Windows light or dark setting. The red button
 hides it to the tray, yellow minimises and green maximises. The sidebar has six pages
-(Ctrl+Tab moves between them):
+(Ctrl+Tab moves between them, Ctrl+1 to Ctrl+6 open one directly). Ctrl+, opens Settings,
+Ctrl+W hides the window, Ctrl+M minimises it and Ctrl+Q quits. Animations and the wallpaper
+tint switch off with the Windows **Animation effects** and **Transparency effects** settings.
+
+The pages are:
 
 - **Status**: an iOS-style battery gauge with the percentage inside, plug state and battery health
 - **Power**: the charger's power use now, with units and cost for today and this month
@@ -203,7 +208,7 @@ time the plug switches, in **Settings**. It saves one battery health reading a d
 report to `health-report.md`.
 
 The `.exe` keeps its settings and logs in `%LOCALAPPDATA%\Battery Plug Guard`. To remove
-it, untick the sign-in option, quit the app, then delete the `.exe` and that folder.
+it, turn off the sign-in option, quit the app, then delete the `.exe` and that folder.
 
 If you move the source folder, quit the app first, then run `install_task.ps1` again from the
 new location. To stop the app from starting at login, run
@@ -237,7 +242,7 @@ cost.
 
 ### Battery health
 
-<img src="assets/health.png" alt="The Health tab with a line chart of battery health. Sample data." width="560">
+<img src="assets/health.png" alt="The Health page with a line chart of battery health. Sample data." width="560">
 
 The chart above uses sample data. Yours starts after two days of readings. Windows
 estimates health, so single readings can move by several percent; watch the trend over
@@ -246,9 +251,9 @@ months. The cycle count is also an estimate, counted from when the app first ran
 
 ### Daily report
 
-The **Health** tab shows a short daily report with two verdicts, and **Open full report**
-opens `health-report.md` with the details for today (or the last recorded day) and the
-last 7 days:
+The **Health** page shows a short daily report with two verdicts. **View daily report** opens
+the **Report** page inside the app, with the details for today (or the last recorded day)
+and the last 7 days. The same text is saved as `health-report.md`:
 
 - **Routine** — whether the charge band is being followed: time inside the band, time
   above the limit outside gaming mode, paused limit or one-time full charge, charging
@@ -283,7 +288,7 @@ other features. Only one of the two can run at a time.
 
 ## Settings
 
-Most of these are in the app's **Settings** tab. The rest are in `config.json`; restart
+Most of these are on the app's **Settings** page. The rest are in `config.json`; restart
 the app after editing that file.
 
 | Setting | Default | Meaning |
@@ -352,7 +357,7 @@ This is normal between 80% and 30%. Use **Turn charger on** to start early.
 > cloud. If the laptop is not charging while it is off, turn the plug on in the Tapo app.
 
 - After the app turns the plug on for sleep or shutdown, the battery can charge to 100%.
-  To keep the limit during sleep, tick **Keep the charge limit while asleep or shut down**
+  To keep the limit during sleep, turn on **Keep the charge limit while asleep or shut down**
   in Settings. The plug then stays off and the laptop sleeps on battery; Windows
   hibernates it at the critical battery level, and the app turns the plug on after you
   wake it only if the battery is at the start-charging level. After a shutdown, the plug

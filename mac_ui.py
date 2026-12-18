@@ -8,29 +8,27 @@ import ctypes
 from ctypes import wintypes
 
 from PySide6.QtCore import (
-    QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal,
+    QPoint, QPointF, QRectF, QSize, Qt, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFont, QFontDatabase, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QShortcut,
+    QColor, QFont, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QLayout,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QSpinBox, QStackedWidget, QStyle,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QSpinBox, QStyle,
     QStyledItemDelegate, QStyleOptionSpinBox, QVBoxLayout, QWidget,
 )
 
+from mac_effects import Glass, Motion, PageStack, SmoothScrollArea, paint_icon
+
 TITLE_HEIGHT = 52
-SIDEBAR_WIDTH = 200
+SIDEBAR_WIDTH = 208
+GAP = 8      # between the sidebar panel and the window edge
+INSET = 14   # from a group's edge to its text; headings and notes line up with it
+MARGIN = 24  # around every page
 
 
 # ------------------------------------------------------------------- theme ----
-def animations_enabled() -> bool:
-    """Follow the Windows setting Accessibility > Visual effects > Animation effects."""
-    enabled = wintypes.BOOL(True)
-    ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
-    return bool(enabled.value)
-
-
 class _HighContrast(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD),
                 ("lpszDefaultScheme", wintypes.LPWSTR)]
@@ -65,6 +63,8 @@ ACCENT_FILL = "#0071E3"  # white text stays readable on this blue
 def theme(app: QApplication | None = None, dark: bool | None = None) -> dict:
     """The macOS light or dark colours, or the system's own in a contrast theme."""
     app = app or QApplication.instance()
+    if app and dark is None:
+        dark = app.property("forcedDark")  # set by apply_style, so painted parts always match
     if app and dark is None and high_contrast():
         palette = app.palette()
         window, text = palette.window().color(), palette.windowText().color()
@@ -94,14 +94,14 @@ STYLE = """\
 QWidget { color: %(text)s; }
 QMainWindow, QDialog, QMessageBox { background: %(window)s; }
 QWidget#page, QWidget#content { background: transparent; }
-QWidget#sidebar { background: %(sidebar)s; border-right: 1px solid %(border)s; }
 QListWidget#sidebarList { background: transparent; border: none; outline: none; padding: 0; }
-QFrame#card { background: %(card)s; border: 1px solid %(border)s; border-radius: 10px; }
+QFrame#card { background: %(card)s; border: 1px solid %(border)s; border-radius: 12px; }
 QFrame#separator { background: %(border)s; border: none; }
 QLabel { background: transparent; }
 QLabel:disabled { color: %(disabled_text)s; }
 QLabel#pageTitle { font-size: 20px; font-weight: 700; }
-QLabel#sectionTitle { font-size: 14px; font-weight: 600; }
+QLabel#alertText { font-size: 12px; }
+QLabel#sectionTitle { font-size: 13px; font-weight: 600; }
 QLabel#mutedLabel, QLabel#valueLabel { color: %(muted)s; }
 QLabel#noteLabel { color: %(muted)s; font-size: 12px; }
 QLabel#noteLabel:disabled { color: %(disabled_text)s; }
@@ -112,11 +112,11 @@ QLabel#badge[tone="warn"] { color: %(warn)s; background: %(warn_back)s; }
 QLabel#badge[tone="bad"] { color: %(bad)s; background: %(bad_back)s; }
 QPushButton {
     background: %(button)s; border: 1px solid %(field_border)s; border-radius: 7px;
-    padding: 5px 14px; min-height: 18px; min-width: 56px;
+    padding: 4px 13px; min-height: 18px; min-width: 52px;
 }
 QPushButton:hover { background: %(hover)s; }
 QPushButton:pressed { background: %(press)s; }
-QPushButton:focus { border: 2px solid %(accent)s; padding: 4px 13px; }
+QPushButton:focus { border: 2px solid %(accent)s; padding: 3px 12px; }
 QPushButton:disabled { color: %(disabled_text)s; background: transparent; border-color: %(border)s; }
 QPushButton#primaryButton, QPushButton:default {
     background: %(accent_fill)s; color: %(on_accent)s; border: 1px solid %(accent_fill)s;
@@ -127,6 +127,11 @@ QPushButton#primaryButton:focus { border: 2px solid %(text)s; }
 QPushButton#primaryButton:disabled {
     color: %(disabled_text)s; background: transparent; border: 1px solid %(border)s;
 }
+QPushButton#menuRow {
+    background: transparent; border: none; border-radius: 6px; text-align: left; padding: 5px 10px;
+}
+QPushButton#menuRow:hover, QPushButton#menuRow:focus { background: %(accent_fill)s; color: %(on_accent)s; }
+QPushButton#menuRow:disabled { color: %(disabled_text)s; background: transparent; }
 QLineEdit, QAbstractSpinBox, QListWidget#field {
     background: %(field)s; border: 1px solid %(field_border)s; border-radius: 6px;
     padding: 4px 7px; min-height: 18px;
@@ -152,13 +157,13 @@ QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow { image: none; width: 0
 QListWidget#field::item { padding: 3px 4px; border-radius: 4px; }
 QListWidget#field::item:selected { background: %(accent_fill)s; color: %(on_accent)s; }
 QTableWidget { background: transparent; border: none; outline: none; }
-QTableWidget::item { padding: 6px 4px; border-bottom: 1px solid %(border)s; }
+QTableWidget::item { padding: 6px 0; border-bottom: 1px solid %(border)s; }
 QTableWidget::item:selected { background: %(selection)s; color: %(text)s; }
 QTableCornerButton::section { background: transparent; border: none; }
 QHeaderView { background: transparent; border: none; }
 QHeaderView::section {
     background: transparent; color: %(muted)s; border: none;
-    border-bottom: 1px solid %(border)s; padding: 6px 4px;
+    border-bottom: 1px solid %(border)s; padding: 6px 3px;
 }
 QScrollArea { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: 11px; margin: 2px; }
@@ -195,6 +200,7 @@ def ui_font(pixels: int, weight: QFont.Weight = QFont.Normal) -> QFont:
 
 def apply_style(app: QApplication, dark: bool | None = None) -> None:
     """Colour the whole app. Call again whenever Windows switches between light and dark."""
+    app.setProperty("forcedDark", dark)
     if app.style().name().lower() != "fusion":
         app.setStyle("Fusion")
     font = QFont()
@@ -227,28 +233,14 @@ class Switch(QCheckBox):
         super().__init__()
         self.setAccessibleName(name)
         self.setCursor(Qt.PointingHandCursor)
-        self._knob = 0.0
-        self._slide = QVariantAnimation(self)
-        self._slide.setDuration(140)
-        self._slide.setEasingCurve(QEasingCurve.OutCubic)
-        self._slide.valueChanged.connect(self._move)
-        self.toggled.connect(self._start)
-
-    def _move(self, value: float) -> None:
-        self._knob = value
-        self.update()
-
-    def _start(self, on: bool) -> None:
-        self._slide.stop()
-        if self.isVisible() and animations_enabled():
-            self._slide.setStartValue(self._knob)
-            self._slide.setEndValue(float(on))
-            self._slide.start()
-        else:
-            self._move(float(on))
+        self._slide = Motion(self, lambda _value: self.update(), 180)
+        self._squash = Motion(self, lambda _value: self.update(), 120)
+        self.toggled.connect(lambda on: self._slide.go(float(on)))
+        self.pressed.connect(lambda: self._squash.go(1.0))
+        self.released.connect(lambda: self._squash.go(0.0))
 
     def sizeHint(self) -> QSize:
-        return QSize(44, 26)
+        return QSize(40, 26)
 
     minimumSizeHint = sizeHint
 
@@ -265,15 +257,18 @@ class Switch(QCheckBox):
         track.moveCenter(QRectF(self.rect()).center())
         off, on = palette.color(QPalette.Mid), palette.color(QPalette.Highlight)
         painter.setPen(QPen(palette.color(QPalette.WindowText), 1) if high_contrast() else Qt.NoPen)
-        painter.setBrush(blend(off, on, self._knob))
+        painter.setBrush(blend(off, on, self._slide.value))
         painter.drawRoundedRect(track, 11, 11)
         painter.setPen(QPen(QColor(0, 0, 0, 40), 0.5))
         painter.setBrush(QColor("#FFFFFF"))
-        painter.drawEllipse(QPointF(track.left() + 11 + 16 * self._knob, track.center().y()), 9, 9)
+        # The knob stretches towards the middle while it is held down.
+        wide = 18 + 5 * self._squash.value
+        left = track.left() + 2 + (track.width() - 4 - wide) * self._slide.value
+        painter.drawRoundedRect(QRectF(left, track.top() + 2, wide, 18), 9, 9)
         if self.hasFocus():
             painter.setPen(QPen(palette.color(QPalette.Accent), 2))
             painter.setBrush(Qt.NoBrush)
-            painter.drawRoundedRect(track.adjusted(-2, -1, 2, 1), 12, 12)
+            painter.drawRoundedRect(track.adjusted(-0.5, -1, 0.5, 1), 12, 12)
 
 
 class _Stepper:
@@ -321,7 +316,7 @@ class RowLabel(QLabel):
 def heading_label(text: str) -> QLabel:
     label = QLabel(text)
     label.setObjectName("sectionTitle")
-    label.setContentsMargins(4, 6, 0, 0)
+    label.setContentsMargins(INSET + 2, 10, INSET + 2, 0)  # 2: the group's own border
     return label
 
 
@@ -336,6 +331,12 @@ def note_label(text: str = "") -> QLabel:
     """Small print below a group or under a row's label."""
     label = muted_label(text)
     label.setObjectName("noteLabel")
+    return label
+
+
+def footnote(label: QLabel) -> QLabel:
+    """Line small print up with the text inside the group above it."""
+    label.setContentsMargins(INSET + 2, 0, INSET + 2, 0)
     return label
 
 
@@ -365,18 +366,18 @@ class Group(QFrame):
             line.setObjectName("separator")
             line.setFixedHeight(1)
             inset = QHBoxLayout()
-            inset.setContentsMargins(14, 0, 14, 0)
+            inset.setContentsMargins(INSET, 0, INSET, 0)
             inset.addWidget(line)
             self._rows.addLayout(inset)
         row = QWidget()
         row.setObjectName("page")
         box = QVBoxLayout(row)
-        box.setContentsMargins(14, 8, 14, 8)
+        box.setContentsMargins(INSET, 7, INSET, 7)
         if isinstance(content, QLayout):
             box.addLayout(content)
         else:
             box.addWidget(content)
-        row.setMinimumHeight(44)
+        row.setMinimumHeight(42)
         self._rows.addWidget(row)
         return row
 
@@ -412,52 +413,86 @@ def mac_menu(menu: QMenu) -> QMenu:
 
 # ----------------------------------------------------------------- sidebar ----
 class _SidebarDelegate(QStyledItemDelegate):
-    """Draws a coloured icon tile, the page name and an accent pill on the current page."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        families = QFontDatabase.families()
-        self._icons = next((name for name in ("Segoe Fluent Icons", "Segoe MDL2 Assets")
-                            if name in families), "Segoe MDL2 Assets")
+    """Draws a shaded icon tile and the page name. The list draws the moving highlight."""
 
     def sizeHint(self, _option, _index) -> QSize:
-        return QSize(SIDEBAR_WIDTH - 22, 36)
+        return QSize(SIDEBAR_WIDTH - 22, 34)
 
     def paint(self, painter: QPainter, option, index) -> None:
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         palette = option.widget.palette()
         ink = palette.color(QPalette.WindowText)
-        pill = QRectF(option.rect).adjusted(0, 2, 0, -2)
-        painter.setPen(Qt.NoPen)
-        if option.state & QStyle.State_Selected:
-            painter.setBrush(palette.color(QPalette.Highlight))
-            painter.drawRoundedRect(pill, 7, 7)
+        row = QRectF(option.rect).adjusted(0, 1, 0, -1)
+        if option.widget.pill().contains(row.center()):
+            ink = palette.color(QPalette.HighlightedText)
             if option.state & QStyle.State_HasFocus and option.state & QStyle.State_KeyboardFocusChange:
                 painter.setPen(QPen(ink, 1.5))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRoundedRect(pill.adjusted(1, 1, -1, -1), 6, 6)
-                painter.setPen(Qt.NoPen)
-            ink = palette.color(QPalette.HighlightedText)
+                painter.drawRoundedRect(row.adjusted(2, 2, -2, -2), 6, 6)
         elif option.state & QStyle.State_MouseOver:
             shade = QColor(ink)
             shade.setAlphaF(0.07)
+            painter.setPen(Qt.NoPen)
             painter.setBrush(shade)
-            painter.drawRoundedRect(pill, 7, 7)
-        glyph, colour = index.data(Qt.UserRole)
-        tile = QRectF(pill.left() + 8, pill.center().y() - 11, 22, 22)
-        painter.setBrush(QColor(colour))
-        painter.drawRoundedRect(tile, 5.5, 5.5)
-        icon = QFont(self._icons)
-        icon.setPixelSize(13)
-        painter.setFont(icon)
-        painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(tile, Qt.AlignCenter, glyph)
+            painter.drawRoundedRect(row, 8, 8)
+        icon, colour = index.data(Qt.UserRole)
+        paint_icon(painter, icon, QRectF(row.left() + 8, row.center().y() - 11, 22, 22), QColor(colour))
         painter.setFont(option.font)
         painter.setPen(ink)
-        painter.drawText(pill.adjusted(40, 0, -6, 0), Qt.AlignVCenter | Qt.AlignLeft,
+        painter.drawText(row.adjusted(39, 0, -6, 0), Qt.AlignVCenter | Qt.AlignLeft,
                          index.data(Qt.DisplayRole))
         painter.restore()
+
+
+class _SidebarList(QListWidget):
+    """A list whose highlight slides from one row to the next."""
+
+    def __init__(self):
+        super().__init__()
+        self._slide = Motion(self, lambda _value: self.viewport().update(), 200)
+        self.currentRowChanged.connect(self._follow)
+
+    def _follow(self, row: int) -> None:
+        self._slide.go(self.visualItemRect(self.item(row)).top() if row >= 0 else 0.0)
+
+    def pill(self) -> QRectF:
+        if self.currentRow() < 0:
+            return QRectF()
+        row = self.visualItemRect(self.currentItem())
+        return QRectF(row.left(), self._slide.value + 1, row.width(), row.height() - 2)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self.currentRow() >= 0:
+            self._slide.jump(self.visualItemRect(self.currentItem()).top())
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.palette().color(QPalette.Highlight))
+        painter.drawRoundedRect(self.pill(), 8, 8)
+        painter.end()
+        super().paintEvent(event)
+
+
+class _TitleBar(QLabel):
+    """The page title. A hairline fades in below it once the page is scrolled."""
+
+    def __init__(self):
+        super().__init__()
+        self.line = Motion(self, lambda _value: self.update(), 160)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setOpacity(self.line.value)
+        painter.fillRect(0, self.height() - 1, self.width(), 1, theme()["border"])
+
+
+def _glass_tint() -> tuple:
+    t = theme()
+    return t["sidebar"], t["border"], high_contrast()
 
 
 class _Light(QAbstractButton):
@@ -538,8 +573,9 @@ class SidebarPages(QWidget):
 
     def __init__(self):
         super().__init__()
+        self._scrolled = False
         self.lights = TrafficLights()
-        self.list = QListWidget()
+        self.list = _SidebarList()
         self.list.setObjectName("sidebarList")
         self.list.setItemDelegate(_SidebarDelegate(self.list))
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -547,28 +583,26 @@ class SidebarPages(QWidget):
         self.list.setAccessibleName("Pages")
         self.list.currentRowChanged.connect(self._show)
 
-        sidebar = QWidget()
-        sidebar.setObjectName("sidebar")
-        sidebar.setAttribute(Qt.WA_StyledBackground)
-        sidebar.setFixedWidth(SIDEBAR_WIDTH)
+        self.sidebar = Glass(_glass_tint)
+        self.sidebar.setFixedWidth(SIDEBAR_WIDTH)
         top = QHBoxLayout()
-        top.setContentsMargins(4, 0, 0, 0)
+        top.setContentsMargins(4, 0, 0, 2)
         top.addWidget(self.lights, 0, Qt.AlignLeft | Qt.AlignVCenter)
         strip = QWidget()
         strip.setObjectName("page")
-        strip.setFixedHeight(TITLE_HEIGHT)
+        strip.setFixedHeight(TITLE_HEIGHT - GAP)
         strip.setLayout(top)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(10, 0, 11, 10)
+        side = QVBoxLayout(self.sidebar)
+        side.setContentsMargins(10, 0, 10, 10)
         side.setSpacing(0)
         side.addWidget(strip)
         side.addWidget(self.list, 1)
 
-        self.title = QLabel()
+        self.title = _TitleBar()
         self.title.setObjectName("pageTitle")
         self.title.setFixedHeight(TITLE_HEIGHT)
-        self.title.setContentsMargins(24, 6, 24, 0)
-        self.stack = QStackedWidget()
+        self.title.setContentsMargins(MARGIN, 4, MARGIN, 0)
+        self.stack = PageStack()
         content = QVBoxLayout()
         content.setSpacing(0)
         content.addWidget(self.title)
@@ -577,17 +611,23 @@ class SidebarPages(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(sidebar)
+        rail = QVBoxLayout()
+        rail.setContentsMargins(GAP, GAP, 0, GAP)
+        rail.addWidget(self.sidebar)
+        layout.addLayout(rail)
         layout.addLayout(content, 1)
         for keys, step in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1), ("Ctrl+PgDown", 1), ("Ctrl+PgUp", -1)):
             QShortcut(QKeySequence(keys), self, lambda step=step: self._step(step))
 
-    def addPage(self, page: QWidget, name: str, glyph: str, colour: str,
+    def addPage(self, page: QWidget, name: str, icon: str, colour: str,
                 tip: str = "", title: str = "") -> None:
         page.setProperty("title", title or name)
         self.stack.addWidget(page)
+        area = page.findChild(SmoothScrollArea)
+        if area:
+            area.verticalScrollBar().valueChanged.connect(lambda _value: self._sync_line())
         item = QListWidgetItem(name)
-        item.setData(Qt.UserRole, (glyph, colour))
+        item.setData(Qt.UserRole, (icon, colour))
         item.setToolTip(tip)
         self.list.addItem(item)
         if self.list.count() == 1:
@@ -596,9 +636,17 @@ class SidebarPages(QWidget):
     def _show(self, row: int) -> None:
         if row < 0:
             return
-        self.stack.setCurrentIndex(row)
+        self.stack.show_page(row)
         self.title.setText(self.stack.currentWidget().property("title"))
+        self._sync_line()
         self.currentChanged.emit(row)
+
+    def _sync_line(self) -> None:
+        area = self.currentWidget().findChild(SmoothScrollArea)
+        scrolled = bool(area and area.verticalScrollBar().value() > 0)
+        if scrolled != self._scrolled:
+            self._scrolled = scrolled
+            self.title.line.go(float(scrolled))
 
     def _step(self, step: int) -> None:
         self.list.setCurrentRow((self.list.currentRow() + step) % self.list.count())
@@ -667,6 +715,19 @@ class MacWindow(QMainWindow):
         if event.type() == event.Type.ActivationChange:
             for light in self.findChildren(_Light):
                 light.update()
+
+    def centre_on_screen(self, width: int, height: int) -> None:
+        """Place the window ourselves: with monitors at different scaling, the automatic first
+        position can end up half off the screen and at the wrong size."""
+        area = QGuiApplication.primaryScreen().availableGeometry()
+        width, height = min(width, area.width()), min(height, area.height())
+        self.setGeometry(area.x() + (area.width() - width) // 2,
+                         area.y() + (area.height() - height) // 2, width, height)
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        for glass in self.findChildren(Glass):
+            glass.update()  # its tint depends on where the window is
 
     def hit_test(self, pos: QPoint) -> int:
         """What Windows should treat this point as: a resize edge, the title bar or content."""

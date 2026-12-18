@@ -26,20 +26,22 @@ from PySide6.QtCore import (
     QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
-    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QLinearGradient, QPainter,
-    QPainterPath, QPalette, QPen, QPixmap, QPolygonF,
+    QAction, QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QKeySequence, QLinearGradient, QPainter,
+    QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+    QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea,
     QSystemTrayIcon, QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget,
 )
 
 import battery_plug_guard as core
 import guard_engine as ge
+from mac_dialogs import Popover, ask
+from mac_effects import Motion, SmoothScrollArea, animations_enabled
 from mac_ui import (
-    DoubleSpinBox, Group, MacWindow, SidebarPages, SpinBox, Switch, animations_enabled, apply_style,
+    MARGIN, DoubleSpinBox, Group, MacWindow, SidebarPages, SpinBox, Switch, apply_style, footnote,
     heading_label, mac_menu, muted_label, note_label, ui_font, value_label,
 )
 
@@ -178,12 +180,9 @@ def scroll_page() -> tuple[QScrollArea, QWidget, QVBoxLayout]:
     page = QWidget()
     page.setObjectName("page")
     layout = QVBoxLayout(page)
-    layout.setContentsMargins(24, 6, 24, 20)
-    layout.setSpacing(10)
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    layout.setContentsMargins(MARGIN, 4, MARGIN, MARGIN)
+    layout.setSpacing(8)
+    scroll = SmoothScrollArea()
     scroll.setWidget(page)
     return scroll, page, layout
 
@@ -194,6 +193,13 @@ def outer_layout(tab: QWidget, scroll: QScrollArea) -> QVBoxLayout:
     outer.setSpacing(0)
     outer.addWidget(scroll, 1)
     return outer
+
+
+def separator_line() -> QFrame:
+    line = QFrame()
+    line.setObjectName("separator")
+    line.setFixedHeight(1)
+    return line
 
 
 class StatRow:
@@ -453,6 +459,11 @@ class BatteryGauge(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self.percent and animations_enabled():
+            self._glide.stop()
+            self._glide.setStartValue(0.0)
+            self._glide.setEndValue(float(self.percent))
+            self._glide.start()
         self._sync_shine()
 
     def hideEvent(self, event) -> None:
@@ -571,29 +582,31 @@ class StatusTab(QWidget):
         self.pause.clicked.connect(
             lambda: command("pause" if self._snap and self._snap["mode"] == ge.AUTO else "resume"))
         buttons = QHBoxLayout()
-        for button in (self.charge, self.full, self.pause):
+        for button in (self.pause, self.full, self.charge):  # the main button goes last, on the right
             button.setEnabled(False)
             buttons.addWidget(button)
+        buttons.insertStretch(1)
         self.refresh.setEnabled(False)
         self.charge.setText("Turn charger on")
         self.charge.setObjectName("primaryButton")
         self.pause.setText("Pause limit")
-        buttons.setSpacing(10)
+        buttons.setSpacing(8)
 
         status_card = Group()
         status = QVBoxLayout()
-        status.setContentsMargins(4, 8, 4, 6)
+        status.setContentsMargins(0, 8, 0, 5)
         status.setSpacing(10)
         status.addWidget(self.gauge)
         status.addWidget(self.message)
         status_card.add(status)
         scroll, page, layout = scroll_page()
         layout.addWidget(status_card)
-        layout.addSpacing(4)
+        layout.addSpacing(8)
         layout.addWidget(details)
         layout.addStretch()
         outer = outer_layout(self, scroll)
-        buttons.setContentsMargins(24, 10, 24, 20)
+        buttons.setContentsMargins(MARGIN, 12, MARGIN, 16)
+        outer.addWidget(separator_line())
         outer.addLayout(buttons)
 
         timer = QTimer(self)
@@ -675,26 +688,19 @@ class PowerTab(QWidget):
         super().__init__()
         self.now = big_label()
         self.caption = muted_label("Waiting for the plug…")
-        self.table = QTableWidget(2, 2)
-        self.table.setHorizontalHeaderLabels(["Units (kWh)", "Cost"])
-        self.table.setVerticalHeaderLabels(["Today", "This month"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.table.verticalHeader().setDefaultSectionSize(40)
-        self.table.verticalHeader().setMinimumWidth(110)
-        self.table.setShowGrid(False)
-        self.table.setCornerButtonEnabled(False)
-        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.NoSelection)
-        self.table.setFocusPolicy(Qt.NoFocus)
-        self.table.setFixedHeight(122)
-        for row in range(2):
-            for column in range(2):
-                item = QTableWidgetItem("–")
-                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.table.setItem(row, column, item)
+        usage = Group()
+        self._cells = []
+        for name in ("", "Today", "This month"):
+            line = QHBoxLayout()
+            line.setSpacing(0)
+            line.addWidget(QLabel(name), 1)
+            cells = [value_label(text) for text in (("–", "–") if name else ("Units (kWh)", "Cost"))]
+            for cell in cells:
+                cell.setFixedWidth(130)
+                line.addWidget(cell)
+            usage.add(line)
+            if name:
+                self._cells.append(cells)
         self.note = muted_label()
 
         reading = QVBoxLayout()
@@ -703,11 +709,8 @@ class PowerTab(QWidget):
         reading.addWidget(self.caption)
         card = Group()
         card.add(reading)
-        usage = Group()
-        usage.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        usage.add(self.table)
         self.note.setObjectName("noteLabel")
-        self.note.setContentsMargins(4, 0, 4, 0)
+        footnote(self.note)
         scroll, page, layout = scroll_page()
         layout.addWidget(card)
         layout.addWidget(heading_label("Energy and cost"))
@@ -731,8 +734,8 @@ class PowerTab(QWidget):
                 else "This plug doesn't report its power use.")
         for row, key in enumerate(("today_wh", "month_wh")):
             units = energy[key] / 1000 if energy else None
-            self.table.item(row, 0).setText("–" if units is None else f"{units:.2f}")
-            self.table.item(row, 1).setText(
+            self._cells[row][0].setText("–" if units is None else f"{units:.2f}")
+            self._cells[row][1].setText(
                 "–" if units is None or not rate else f"{snap['currency']}{units * rate:,.2f}")
         source = "Measured by the plug. Counts only what is plugged into it."
         self.note.setText(
@@ -747,7 +750,9 @@ class HealthChart(QWidget):
         super().__init__()
         self.points: list[tuple[date, float]] = []
         self._hover: int | None = None
-        self.setMinimumHeight(190)
+        self._reveal = Motion(self, lambda _value: self.update(), 900)
+        self._reveal.jump(1.0)
+        self.setMinimumHeight(200)
         self.setMouseTracking(True)
 
     def show_points(self, points: list[tuple[date, float]]) -> None:
@@ -759,8 +764,12 @@ class HealthChart(QWidget):
                 f"to {points[-1][1]:.0f}% on {nice_date(points[-1][0])}")
         self.update()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._reveal.go(1.0, 0.0)  # draw the line in from the left
+
     def _area(self) -> QRectF:
-        return QRectF(44, 10, self.width() - 60, self.height() - 40)
+        return QRectF(44, 14, self.width() - 52, self.height() - 44)
 
     def _bounds(self) -> tuple[int, int]:
         low = int(min(value for _, value in self.points) // 10 * 10)
@@ -798,7 +807,25 @@ class HealthChart(QWidget):
 
         line = self.palette().color(QPalette.Accent)
         positions = self._positions()
+        shown = area.adjusted(-4, -8, 0, 4)
+        shown.setWidth((area.width() + 12) * self._reveal.value)
+        painter.setClipRect(shown)
+        under = QPainterPath(QPointF(positions[0].x(), area.bottom()))
+        for point in positions:
+            under.lineTo(point)
+        under.lineTo(positions[-1].x(), area.bottom())
+        fade = QLinearGradient(0, min(point.y() for point in positions), 0, area.bottom())
+        for stop, alpha in ((0.0, 0.32), (1.0, 0.02)):
+            tint = QColor(line)
+            tint.setAlphaF(alpha)
+            fade.setColorAt(stop, tint)
+        painter.fillPath(under, fade)
+        if self._hover is not None:
+            x = positions[self._hover].x()
+            painter.setPen(QPen(quiet, 1))
+            painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
         painter.setPen(QPen(line, 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(Qt.NoBrush)
         painter.drawPolyline(positions)
         marked = positions[-1] if self._hover is None else positions[self._hover]
         painter.setPen(QPen(self.palette().base().color(), 2))
@@ -850,7 +877,7 @@ class HealthTab(QWidget):
             "Windows estimates health, so it can move by several percent from day to day. "
             "Watch the trend over months. One cycle is 100% of battery use, added up.")
 
-        note.setContentsMargins(4, 0, 4, 0)
+        footnote(note)
         reading = QVBoxLayout()
         reading.setSpacing(2)
         reading.addWidget(self.now)
@@ -870,15 +897,10 @@ class HealthTab(QWidget):
         self.view_report.setMinimumWidth(140)
         self.view_report.setToolTip("Open the full daily report inside the app")
         self.view_report.clicked.connect(self.show_report_requested.emit)
-        self.open_report = QPushButton("Open report file")
-        self.open_report.setMinimumWidth(130)
-        self.open_report.setToolTip("Open health-report.md in your default viewer")
-        self.open_report.clicked.connect(self.open_full_report)
         report_buttons = QHBoxLayout()
-        report_buttons.setSpacing(10)
-        report_buttons.addWidget(self.view_report)
-        report_buttons.addWidget(self.open_report)
+        report_buttons.setSpacing(8)
         report_buttons.addStretch()
+        report_buttons.addWidget(self.view_report)
         report_card = Group()
         report_card.add(self.report)
         report_card.add(report_buttons)
@@ -901,26 +923,13 @@ class HealthTab(QWidget):
             return
         self.report.setText(report_summary(text))
 
-    def open_full_report(self) -> None:
-        try:
-            text = ge.write_report()
-        except Exception as exc:  # noqa: BLE001 - explain instead of failing silently
-            self.report.setText(f"Couldn't write the daily report: {exc}")
-            return
-        self.report.setText(report_summary(text))
-        open_report_file()
-
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._refresh_report()
 
     def reset_cycle_count(self) -> None:
-        answer = QMessageBox.question(
-            self, "Reset cycle count?",
-            "Start the estimated cycle count from zero? Do this after replacing the battery.",
-            QMessageBox.StandardButton.Reset | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel)
-        if answer == QMessageBox.StandardButton.Reset:
+        if ask(self, "Reset cycle count?",
+               "Start the estimated cycle count from zero? Do this after replacing the battery.", "Reset"):
             self._report_key = None
             self._command("reset_cycles")
 
@@ -968,15 +977,10 @@ class ReportTab(QWidget):
         self.refresh.setMinimumWidth(90)
         self.refresh.setToolTip("Reload the report from the saved daily and health data")
         self.refresh.clicked.connect(self.refresh_report)
-        self.open_file = QPushButton("Open report file")
-        self.open_file.setMinimumWidth(130)
-        self.open_file.setToolTip("Open health-report.md in your default viewer")
-        self.open_file.clicked.connect(self.open_markdown)
         header = QHBoxLayout()
         header.setSpacing(8)
         header.addWidget(self.generated, 1)
         header.addWidget(self.refresh)
-        header.addWidget(self.open_file)
 
         # Verdicts are the first thing to see.
         self.routine_badge, self.routine_text = QLabel("–"), muted_label("No data yet.")
@@ -1045,12 +1049,10 @@ class ReportTab(QWidget):
             (heading_label("Battery health trend"), trend, self.health_note),
             (heading_label("How to read this"), notes, None),
         ):
-            layout.addSpacing(4)
             layout.addWidget(title)
             layout.addWidget(group)
             if summary:
-                summary.setContentsMargins(4, 0, 4, 0)
-                layout.addWidget(summary)
+                layout.addWidget(footnote(summary))
         layout.addStretch()
         outer_layout(self, scroll)
         self._auto_refresh = QTimer(self)
@@ -1102,7 +1104,8 @@ class ReportTab(QWidget):
                 f"{facts['coverage_share']:.0f}% of {'today' if facts['current_kind'] == 'today' else 'the day'}"
                 f" · readable {facts['known_pct']:.0f}%")
             if known > 0:
-                self.tile_band.set(f"{facts['band_pct']:.0f}%", "of readable time")
+                self.tile_band.set(f"{facts['band_pct']:.0f}%",
+                                   f"{facts['below_pct']:.0f}% below · {facts['above_pct']:.0f}% above")
             else:
                 self.tile_band.set("–", "no readable battery %")
             above_caption = "outside allowed modes"
@@ -1222,14 +1225,6 @@ class ReportTab(QWidget):
             f"Generated for {nice_date(facts['today'])} · band {limits['on_at']}–{limits['off_at']}%"
             f" · {facts['days_recorded']} {day_word} with stats")
 
-    def open_markdown(self) -> None:
-        try:
-            ge.write_report()
-        except Exception as exc:  # noqa: BLE001 - explain instead of failing silently
-            self.generated.setText(f"Couldn't write the daily report: {exc}")
-            return
-        open_report_file()
-
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.refresh_report()
@@ -1269,7 +1264,8 @@ class ActivityTab(QWidget):
         card.add(body)
         scroll, page, layout = scroll_page()
         layout.addWidget(card, 1)
-        layout.addWidget(open_log, alignment=Qt.AlignLeft)
+        layout.addSpacing(4)
+        layout.addWidget(open_log, alignment=Qt.AlignRight)
         outer_layout(self, scroll)
         for event in ge.load_events()[-300:]:
             self.add(event)
@@ -1310,7 +1306,7 @@ class SettingsTab(QWidget):
         for box, low, high in ((self.off_at, 50, 100), (self.on_at, 10, 90), (self.protect, 10, 100)):
             box.setRange(low, high)
             box.setSuffix("%")
-            box.setFixedWidth(96)
+            box.setFixedWidth(84)
         self.protect_on = Switch()
         self.protect_on.setToolTip(
             "Before sleep or shutdown, turn the plug on when the battery is at or below this "
@@ -1367,11 +1363,11 @@ class SettingsTab(QWidget):
         self.interval = SpinBox()
         self.interval.setRange(15, 3600)
         self.interval.setSuffix(" s")
-        self.interval.setFixedWidth(96)
+        self.interval.setFixedWidth(84)
         self.interval.setToolTip("How often to read the battery and check the plug (15 seconds or more)")
         self.currency = QLineEdit()
         self.currency.setMaxLength(4)
-        self.currency.setFixedWidth(96)
+        self.currency.setFixedWidth(84)
         self.currency.setPlaceholderText("\u20b9")
         self.currency.setToolTip("Short currency symbol shown before costs, for example \u20b9 or $")
         self.rate = DoubleSpinBox()
@@ -1434,24 +1430,20 @@ class SettingsTab(QWidget):
         self.test.setToolTip("Reads the plug's state using the details above, without switching it")
         self.test.clicked.connect(self.test_connection)
         footer = QHBoxLayout()
-        footer.setSpacing(10)
-        footer.addWidget(save)
-        footer.addWidget(self.test)
+        footer.setSpacing(8)
         footer.addWidget(self.result, 1)
+        footer.addWidget(self.test)
+        footer.addWidget(save)
 
         scroll, page, page_layout = scroll_page()
         for title, group in (("Charging", charging), ("Sleep and gaming", sleep), ("Electricity cost", cost),
                              ("Plug and Tapo account", account), ("Alerts and startup", alerts)):
             page_layout.addWidget(heading_label(title))
             page_layout.addWidget(group)
-            page_layout.addSpacing(6)
         page_layout.addStretch()
-        separator = QFrame()
-        separator.setObjectName("separator")
-        separator.setFixedHeight(1)
-        footer.setContentsMargins(24, 12, 24, 16)
+        footer.setContentsMargins(MARGIN, 12, MARGIN, 16)
         layout = outer_layout(self, scroll)
-        layout.addWidget(separator)
+        layout.addWidget(separator_line())
         layout.addLayout(footer)
         # The wheel should scroll the page, not change a limit the pointer passes over.
         for box in (self.off_at, self.on_at, self.protect, self.interval, self.rate):
@@ -1641,10 +1633,6 @@ def open_log_file() -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(core.LOG_PATH)))
 
 
-def open_report_file() -> None:
-    QDesktopServices.openUrl(QUrl.fromLocalFile(str(ge.REPORT_PATH)))
-
-
 # -------------------------------------------------------------------- app ----
 class Bridge(QObject):
     """Carries engine callbacks from its thread to the UI thread."""
@@ -1690,6 +1678,58 @@ class PowerEvents(QAbstractNativeEventFilter):
         return False, 0
 
 
+class TrayPanel(Popover):
+    """The battery at a glance, like the battery menu in the macOS menu bar."""
+
+    def __init__(self, window: "MainWindow"):
+        super().__init__(window)
+        self._window = window
+        title, self.percent = QLabel("Battery"), value_label()
+        title.setFont(ui_font(14, QFont.Bold))
+        self.status = muted_label("Checking…")
+        self.limit = Switch("Charge limit")
+        self.limit.setToolTip("Stop charging at your limit. Turn this off to pause the limit.")
+        self.limit.clicked.connect(window.status.pause.click)
+        self._line(title, self.percent)
+        self._line(self.status)
+        self._line(separator_line())
+        self._line(QLabel("Charge limit"), self.limit)
+        self._line(separator_line())
+        self.charge = self._row("Turn charger on", window.status.charge.click)
+        self.full = self._row("Charge to 100% once", window.status.full.click)
+        self._line(separator_line())
+        self._row(f"Open {APP_NAME}", window.open)
+        self._row("Settings…", lambda: window.open(window.settings))
+
+    def _line(self, left: QWidget, right: QWidget | None = None) -> None:
+        line = QHBoxLayout()
+        line.setContentsMargins(10, 4, 10, 4)
+        line.addWidget(left, 1)
+        if right:
+            line.addWidget(right)
+        self.body.addLayout(line)
+
+    def _row(self, text: str, action) -> QPushButton:
+        button = QPushButton(text)
+        button.setObjectName("menuRow")
+        button.clicked.connect(lambda: (self.close(), action()))
+        self.body.addWidget(button)
+        return button
+
+    def sync(self, snap: dict | None) -> None:
+        """Mirror the Status page's buttons, so both always allow the same things."""
+        page = self._window.status
+        for mine, theirs in ((self.charge, page.charge), (self.full, page.full)):
+            mine.setText(theirs.text())
+            mine.setEnabled(theirs.isEnabled())
+        self.limit.setEnabled(page.pause.isEnabled())
+        if snap:
+            self.percent.setText("–" if snap["percent"] is None else f"{snap['percent']}%")
+            self.status.setText(page.message.text())
+            if page.pause.isEnabled():  # while a change is pending, keep showing what was chosen
+                self.limit.setChecked(snap["mode"] == ge.AUTO)
+
+
 class MainWindow(MacWindow):
     def __init__(self, engine: ge.GuardEngine, bridge: Bridge):
         super().__init__()
@@ -1697,8 +1737,8 @@ class MainWindow(MacWindow):
         self._snap: dict | None = None
         self._told_about_tray = False
         self.setWindowTitle(f"{APP_NAME} {core.__version__}")
-        self.resize(880, 660)
         self.setMinimumSize(740, 520)
+        self.centre_on_screen(880, 660)
 
         self.status = StatusTab(self.command)
         self.power = PowerTab()
@@ -1710,15 +1750,15 @@ class MainWindow(MacWindow):
         self.health.show_report_requested.connect(
             lambda: self.tabs.setCurrentWidget(self.report))
         self.tabs = SidebarPages()
-        for page, name, glyph, colour, tip in (
-            (self.status, "Status", "\uE83F", "#30B050", "Battery, plug and charger at a glance"),
-            (self.power, "Power", "\uE945", "#F08A00", "Charger power use and cost"),
-            (self.health, "Health", "\uEB52", "#FF2D55", "Battery health chart, cycles and report summary"),
-            (self.report, "Report", "\uE8A5", "#0A7AFF", "Daily charging and battery health report"),
-            (self.activity, "Activity", "\uE81C", "#AF52DE", "Plug switches, alerts and your changes"),
-            (self.settings, "Settings", "\uE713", "#7C7C82", "Limits, plug details, alerts and cost"),
+        for page, name, icon, colour, tip in (
+            (self.status, "Status", "battery", "#30B050", "Battery, plug and charger at a glance"),
+            (self.power, "Power", "bolt", "#F08A00", "Charger power use and cost"),
+            (self.health, "Health", "heart", "#FF2D55", "Battery health chart, cycles and report summary"),
+            (self.report, "Report", "doc", "#0A7AFF", "Daily charging and battery health report"),
+            (self.activity, "Activity", "clock", "#AF52DE", "Plug switches, alerts and your changes"),
+            (self.settings, "Settings", "gear", "#7C7C82", "Limits, plug details, alerts and cost"),
         ):
-            self.tabs.addPage(page, name, glyph, colour, tip,
+            self.tabs.addPage(page, name, icon, colour, tip,
                               title={"Report": "Daily health report", "Activity": "Recent activity"}.get(name, ""))
         self.setCentralWidget(self.tabs)
 
@@ -1739,9 +1779,17 @@ class MainWindow(MacWindow):
         menu.addSeparator()
         menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(menu)
+        self.panel = TrayPanel(self)
         self.tray.activated.connect(self._tray_clicked)
         self.tray.messageClicked.connect(self.open)
         self.tray.show()
+
+        for keys, action in (("Ctrl+W", self.close), ("Ctrl+M", self.showMinimized), ("Ctrl+Q", self.quit),
+                             ("Ctrl+,", lambda: self.open(self.settings))):
+            QShortcut(QKeySequence(keys), self, action)
+        for number in range(self.tabs.list.count()):
+            QShortcut(QKeySequence(f"Ctrl+{number + 1}"), self,
+                      lambda number=number: self.tabs.list.setCurrentRow(number))
 
         bridge.snapshot.connect(self.show_state)
         bridge.event.connect(self.activity.add)
@@ -1798,6 +1846,7 @@ class MainWindow(MacWindow):
                                (self.pause_action, self.status.pause)):
             action.setText(button.text())
             action.setEnabled(button.isEnabled())
+        self.panel.sync(self._snap)
 
     def open(self, tab: QWidget | None = None) -> None:
         if isinstance(tab, QWidget):
@@ -1808,6 +1857,9 @@ class MainWindow(MacWindow):
 
     def _tray_clicked(self, reason) -> None:
         if reason == QSystemTrayIcon.Trigger:
+            self.panel.toggle(self.tray.geometry())
+        elif reason == QSystemTrayIcon.DoubleClick:
+            self.panel.close()
             self.open()
 
     def closeEvent(self, event) -> None:
@@ -1819,12 +1871,9 @@ class MainWindow(MacWindow):
                                   QSystemTrayIcon.Information, 5000)
 
     def quit(self) -> None:
-        answer = QMessageBox.question(
-            self, "Quit Battery Plug Guard?",
-            "Charging won't stop at your limit until you open the app again. The plug will be turned on.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel)
-        if answer != QMessageBox.StandardButton.Yes:
+        if not ask(self, "Quit Battery Plug Guard?",
+                   "Charging won't stop at your limit until you open the app again. "
+                   "The plug will be turned on.", "Quit"):
             return
         try:
             self.engine.call("quit").result(timeout=15)
