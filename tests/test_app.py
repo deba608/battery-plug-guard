@@ -1,11 +1,13 @@
 """Settings tab and status text tests, run offscreen without showing a window."""
 import json
+import logging
 import os
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -176,6 +178,38 @@ class AppTest(unittest.TestCase):
         self.tab.host.setText("not-an-ip")
         self.tab.test_connection()
         self.assertIn("IP address", self.tab.result.text())
+
+    def test_alerts_play_a_sound_and_switch_notes_are_optional(self):
+        logger = logging.getLogger("test-ui")
+        logger.addHandler(logging.NullHandler())
+        logger.propagate = False
+        engine = ge.GuardEngine(lambda *_: None, lambda *_: None, lambda *_: None, logger)
+        window = app.MainWindow(engine, app.Bridge())
+        self.addCleanup(window.tray.hide)
+        shown = []
+        with mock.patch.object(app.QSystemTrayIcon, "showMessage",
+                               lambda _tray, *args: shown.append(args)), \
+                mock.patch.object(app.winsound, "MessageBeep") as beep:
+            engine.cfg["notifications"] = {"sound": True, "switches": False}
+            window.show_alert("Plug not responding", "Can't reach the plug")
+            self.assertEqual(beep.call_count, 1)
+            self.assertEqual(shown[-1][:2], ("Plug not responding", "Can't reach the plug"))
+            engine.cfg["notifications"]["sound"] = False
+            window.show_alert("Battery not charging", "Battery is at 30% and not charging.")
+            self.assertEqual(beep.call_count, 1)
+            shown.clear()
+            window._notify_switch({"kind": "on", "text": "Plug turned on"})
+            self.assertEqual(shown, [])
+            engine.cfg["notifications"]["switches"] = True
+            window._notify_switch({"kind": "off", "text": "Plug turned off"})
+            window._notify_switch({"kind": "error", "text": "Battery not charging"})
+            self.assertEqual([args[1] for args in shown], ["Plug turned off"])
+            engine.cfg["notifications"] = "broken"
+            self.assertEqual(beep.call_count, 1)
+            window.show_alert("Plug not responding", "Can't reach the plug")
+            self.assertEqual(beep.call_count, 2)  # defaults back to sound on
+            window._notify_switch({"kind": "on", "text": "Plug turned on"})
+            self.assertEqual(len(shown), 2)  # and switches off
 
     def test_status_text_prioritises_config_problems(self):
         snap = {"config_error": "Settings problem: something", "error": "Can't reach the plug",
