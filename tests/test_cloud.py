@@ -25,6 +25,7 @@ class FakeServer:
         self.mac, self.region = "AABBCCDDEEFF", "ap-southeast-1"
         self.login = {"error_code": 0, "result": {"token": "TOKEN"}}
         self.logins, self.writes, self.hosts = 0, [], set()
+        self.lists = 0
         self.expire = self.fail_writes = 0
         self.responds = True
 
@@ -52,6 +53,7 @@ class FakeServer:
             return {"version": self.version}
         if "shadows" in url:
             return {"shadows": [{"version": self.version, "state": {"reported": {"on": self.on}}}]}
+        self.lists += 1
         return {"data": [{"thingName": "ID", "status": self.online}]}
 
 
@@ -96,6 +98,18 @@ class CloudPlugTest(CloudCase):
 
     def test_offline_plug_is_not_trusted(self):
         self.server.online = 0
+        with self.assertRaisesRegex(cloud_plug.CloudError, "offline"):
+            self.plug.state()
+
+    def test_online_check_is_not_repeated_on_every_read(self):
+        self.assertTrue(self.plug.state())
+        self.assertTrue(self.plug.state())
+        self.assertEqual(self.server.lists, 1)
+        self.plug._online_checked -= cloud_plug.ONLINE_CHECK_SECONDS + 1
+        self.assertTrue(self.plug.state())
+        self.assertEqual(self.server.lists, 2)
+        self.server.online = 0
+        self.plug._online_checked -= cloud_plug.ONLINE_CHECK_SECONDS + 1
         with self.assertRaisesRegex(cloud_plug.CloudError, "offline"):
             self.plug.state()
 

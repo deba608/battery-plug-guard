@@ -23,6 +23,7 @@ CREDENTIALS_REFUSED = ("-20601", "-20675")  # wrong email or password, account l
 TOKEN_EXPIRED = "-20651"
 REQUEST_SECONDS = 10
 CONFIRM_SECONDS = 15  # how long the plug may take to report a switch
+ONLINE_CHECK_SECONDS = 300  # checking the device list on every read doubles cloud traffic
 LOGIN_RETRY_SECONDS = 900
 LINK_SECONDS = 20  # reuse a connection only this soon after its last reply
 
@@ -115,6 +116,7 @@ class CloudPlug:
         self._token = self._base = self._id = None
         self._login_error: CloudLoginError | None = None
         self._login_after = 0.0
+        self._online_checked = 0.0
         self._link: http.client.HTTPSConnection | None = None
         self._link_used = 0.0
 
@@ -226,7 +228,10 @@ class CloudPlug:
 
     def state(self) -> bool:
         on, _ = self._shadow()
-        self._check_online()
+        now = time.monotonic()
+        if now - self._online_checked >= ONLINE_CHECK_SECONDS:
+            self._check_online()
+            self._online_checked = now
         return on
 
     def set_state(self, on: bool) -> None:
