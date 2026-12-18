@@ -891,6 +891,7 @@ class SettingsTab(QWidget):
         show.toggled.connect(
             lambda on: self.password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
         self.games = QListWidget()
+        self.games.setAccessibleName("Games that keep the charger on")
         self.games.setFixedHeight(84)
         self.games.setSelectionMode(QAbstractItemView.ExtendedSelection)
         add_game = QPushButton("Add game…")
@@ -907,6 +908,7 @@ class SettingsTab(QWidget):
         game_row = QHBoxLayout()
         game_row.addWidget(self.games, 1)
         game_row.addLayout(game_buttons)
+        self.protect.setAccessibleName("Battery level for sleep protection")
         self.protect.setToolTip(
             "Set this near the start-charging level to keep the limit through sleep; "
             "the laptop then sleeps on battery.")

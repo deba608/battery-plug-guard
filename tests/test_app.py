@@ -223,6 +223,16 @@ class AppTest(unittest.TestCase):
             tab.reset_cycles.click()
         self.assertEqual(commands, ["reset_cycles"])
 
+    def test_settings_controls_are_labelled_for_screen_readers(self):
+        buddies = {label.buddy() for label in self.tab.findChildren(app.QLabel)
+                   if label.buddy() is not None}
+        for field in (self.tab.off_at, self.tab.on_at, self.tab.interval, self.tab.rate,
+                      self.tab.currency, self.tab.host, self.tab.mac, self.tab.email,
+                      self.tab.password):
+            self.assertIn(field, buddies)
+        self.assertEqual(self.tab.protect.accessibleName(), "Battery level for sleep protection")
+        self.assertEqual(self.tab.games.accessibleName(), "Games that keep the charger on")
+
     def test_status_text_prioritises_config_problems(self):
         snap = {"config_error": "Settings problem: something", "error": "Can't reach the plug",
                 "mode": ge.AUTO, "plug_on": False, "dry_run": False, "off_at": 80, "on_at": 30}
