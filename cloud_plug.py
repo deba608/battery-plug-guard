@@ -116,7 +116,7 @@ class CloudPlug:
         self._token = self._base = self._id = None
         self._login_error: CloudLoginError | None = None
         self._login_after = 0.0
-        self._online_checked = 0.0
+        self._online_checked: float | None = None  # None: check on the first read, even just after boot
         self._link: http.client.HTTPSConnection | None = None
         self._link_used = 0.0
 
@@ -229,7 +229,7 @@ class CloudPlug:
     def state(self) -> bool:
         on, _ = self._shadow()
         now = time.monotonic()
-        if now - self._online_checked >= ONLINE_CHECK_SECONDS:
+        if self._online_checked is None or now - self._online_checked >= ONLINE_CHECK_SECONDS:
             self._check_online()
             self._online_checked = now
         return on

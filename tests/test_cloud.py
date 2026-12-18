@@ -101,6 +101,12 @@ class CloudPlugTest(CloudCase):
         with self.assertRaisesRegex(cloud_plug.CloudError, "offline"):
             self.plug.state()
 
+    def test_first_online_check_runs_even_just_after_boot(self):
+        # time.monotonic() on Windows is uptime, which can start below the throttle window.
+        with mock.patch.object(cloud_plug.time, "monotonic", return_value=5.0):
+            self.assertTrue(self.plug.state())
+        self.assertEqual(self.server.lists, 1)
+
     def test_online_check_is_not_repeated_on_every_read(self):
         self.assertTrue(self.plug.state())
         self.assertTrue(self.plug.state())
