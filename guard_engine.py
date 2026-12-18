@@ -21,6 +21,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from ctypes import wintypes
+from datetime import date, timedelta
 from pathlib import Path
 
 import battery_plug_guard as core
@@ -305,6 +306,307 @@ def record_daily(record: dict, path: Path | None = None) -> None:
     os.replace(temporary, path)
 
 
+# ------------------------------------------------------------------ report ---
+HEALTH_MIN_DAYS = 28
+ROUTINE_MIN_SECONDS = 3600
+ROUTINE_MIN_TOTAL_SECONDS = 12 * 3600
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def _health_points(health_rows) -> list[tuple[date, float]]:
+    by_day = {}
+    for day, full, design in health_rows:
+        try:
+            when = date.fromisoformat(day)
+            pct = 100 * full / design
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if design > 0 and math.isfinite(pct):
+            by_day[when] = pct
+    return sorted(by_day.items())
+
+
+def _health_median(points: list[tuple[date, float]], end: date, days: int = 7) -> float | None:
+    start = end - timedelta(days=days - 1)
+    return _median([pct for when, pct in points if start <= when <= end])
+
+
+def _health_analysis(points: list[tuple[date, float]]) -> dict:
+    result = {"label": "NO DATA", "text": "No battery health readings yet."}
+    if not points:
+        return result
+    first_day, first_pct = points[0]
+    latest_day, latest_pct = points[-1]
+    span_days = (latest_day - first_day).days + 1
+    baseline = _health_median(points, first_day)
+    latest_median = _health_median(points, latest_day)
+    change = None if baseline is None or latest_median is None else latest_median - baseline
+    previous = points[-2][1] if len(points) > 1 else None
+    jump = None if previous is None else latest_pct - previous
+    older_30 = (_health_median(points, latest_day - timedelta(days=30))
+                if (latest_day - first_day).days >= 30 else None)
+    older_90 = (_health_median(points, latest_day - timedelta(days=90))
+                if (latest_day - first_day).days >= 90 else None)
+    result.update({
+        "points": len(points), "first_day": first_day, "latest_day": latest_day,
+        "latest_pct": latest_pct, "first_pct": first_pct, "span_days": span_days,
+        "baseline_median": baseline, "latest_median": latest_median, "change": change,
+        "jump": jump, "older_30": older_30, "older_90": older_90,
+    })
+    if jump is not None and abs(jump) >= 3:
+        result["check_jump"] = True
+    if older_30 is not None and change is not None:
+        result["drop_30"] = latest_median - older_30
+    if older_90 is not None:
+        result["drop_90"] = latest_median - older_90
+    if span_days < HEALTH_MIN_DAYS:
+        result["label"] = "TOO EARLY TO TELL"
+        text = (f"{span_days} day{'s' if span_days != 1 else ''} of health readings. "
+                f"Wait for about {HEALTH_MIN_DAYS} days before judging the long-term effect.")
+        if result.get("check_jump"):
+            text += (f" The latest reading changed {jump:+.1f} points in a day; "
+                     "single-day estimates can be noisy.")
+        result["text"] = text
+        return result
+    reasons = []
+    if result.get("check_jump"):
+        reasons.append(f"latest reading changed {jump:+.1f} points in one day")
+    if result.get("drop_30") is not None and result["drop_30"] <= -2.0:
+        reasons.append(f"7-day median is {result['drop_30']:+.1f} points vs 30 days ago")
+    if result.get("drop_90") is not None and result["drop_90"] <= -5.0:
+        reasons.append(f"7-day median is {result['drop_90']:+.1f} points vs 90 days ago")
+    if reasons:
+        result["label"] = "CHECK READING"
+        result["text"] = ("Worth checking: " + "; ".join(reasons) +
+                          ". Calibrate the battery (one full charge and discharge) and compare "
+                          "with HP Support Assistant or HWiNFO before treating it as real damage.")
+    elif change is not None and change > 0.5:
+        result["label"] = "IMPROVING"
+        result["text"] = (f"7-day median {latest_median:.1f}% vs starting {baseline:.1f}% "
+                          f"({change:+.1f} points over {span_days} days).")
+    elif change is not None and change < -0.5:
+        result["label"] = "DECLINING SLOWLY"
+        result["text"] = (f"7-day median {latest_median:.1f}% vs starting {baseline:.1f}% "
+                          f"({change:+.1f} points over {span_days} days). Watch the trend over months.")
+    else:
+        result["label"] = "STABLE"
+        result["text"] = (f"7-day median {latest_median:.1f}% vs starting {baseline:.1f}% "
+                          f"({change:+.1f} points over {span_days} days).")
+    return result
+
+
+def _span(seconds: float) -> str:
+    seconds = max(0, float(seconds))
+    minutes = int(round(seconds / 60))
+    if minutes < 1:
+        return f"{int(round(seconds))} s"
+    hours, minutes = divmod(minutes, 60)
+    if hours and minutes:
+        return f"{hours} h {minutes} min"
+    if hours:
+        return f"{hours} h"
+    return f"{minutes} min"
+
+
+def _recent_daily(rows: list[dict], today: str, days: int = 7) -> list[dict]:
+    end = date.fromisoformat(today)
+    start = end - timedelta(days=days - 1)
+    out = []
+    for row in rows:
+        try:
+            when = date.fromisoformat(row["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start <= when <= end:
+            out.append(row)
+    return out
+
+
+def _routine_analysis(rows: list[dict], today: str) -> dict:
+    recent = _recent_daily(rows, today)
+    eligible = [row for row in recent if row["coverage_seconds"] >= ROUTINE_MIN_SECONDS]
+    result = {
+        "window_days": len(recent), "eligible_days": len(eligible),
+        "coverage_hours": 0.0, "band_pct": None, "compliant_pct": None,
+        "above_allowed_pct": None, "unintended_per_day": 0.0,
+        "errors": sum(row["errors"] for row in eligible),
+        "cycles": sum(row["cycles"] for row in eligible),
+    }
+    if not eligible or sum(row["coverage_seconds"] for row in eligible) < ROUTINE_MIN_TOTAL_SECONDS:
+        result["label"] = "TOO LITTLE DATA"
+        result["text"] = "Not enough recorded time yet; keep the app running for a day or two."
+        return result
+    known = sum(row["known_seconds"] for row in eligible)
+    if known <= 0:
+        result["label"] = "TOO LITTLE DATA"
+        result["text"] = "Battery percentage could not be read during the recorded time."
+        return result
+    coverage = sum(row["coverage_seconds"] for row in eligible)
+    above = sum(row["above_limit_seconds"] for row in eligible)
+    allowed = sum(row["allowed_above_seconds"] for row in eligible)
+    unintended = max(0.0, above - allowed)
+    result["coverage_hours"] = coverage / len(eligible) / 3600
+    in_band = sum(row["in_band_seconds"] for row in eligible)
+    result["band_pct"] = 100 * in_band / known
+    # Time above the limit is not a routine failure while gaming, paused or
+    # doing a one-time full charge; those seconds are reported separately.
+    result["compliant_pct"] = 100 * (in_band + min(allowed, above)) / known
+    result["above_allowed_pct"] = 100 * allowed / above if above else 0.0
+    result["unintended_per_day"] = unintended / len(eligible)
+    detail = (f"{result['band_pct']:.0f}% inside the band, "
+              f"{_span(result['unintended_per_day'])}/day above the limit outside allowed modes.")
+    if result["compliant_pct"] >= 90 and result["unintended_per_day"] < 30 * 60:
+        result["label"] = "WORKING"
+        result["text"] = detail
+    elif result["compliant_pct"] >= 75 or result["unintended_per_day"] < 60 * 60:
+        result["label"] = "MOSTLY WORKING"
+        result["text"] = detail
+    else:
+        result["label"] = "NOT WORKING"
+        result["text"] = detail
+    return result
+
+
+def build_report(daily_rows: list[dict], health_rows, today: str | None = None,
+                 day_seconds: int | None = None, cycles_total: float | None = None,
+                 cycles_since: str | None = None) -> str:
+    """Build a plain-English daily charging and battery-health report."""
+    today = today or time.strftime("%Y-%m-%d")
+    try:
+        date.fromisoformat(today)
+    except (TypeError, ValueError):
+        today = time.strftime("%Y-%m-%d")
+    if day_seconds is None:
+        if today == time.strftime("%Y-%m-%d"):
+            local = time.localtime()
+            day_seconds = local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec
+        else:
+            day_seconds = 86400
+    day_seconds = max(1, int(day_seconds))
+    rows = sorted(daily_rows, key=lambda row: row["date"])
+    by_day = {row["date"]: row for row in rows}
+    current = by_day.get(today) or (rows[-1] if rows else None)
+    if current is None:
+        current_label = "No daily stats recorded yet"
+    elif current["date"] == today:
+        current_label = f"Today so far ({today})"
+    elif current["date"] == (date.fromisoformat(today) - timedelta(days=1)).isoformat():
+        current_label = f"Yesterday ({current['date']})"
+    else:
+        current_label = f"Last recorded day ({current['date']})"
+
+    points = _health_points(health_rows)
+    health = _health_analysis(points)
+    routine = _routine_analysis(rows, today)
+    recent = _recent_daily(rows, today)
+    limits = (current or (recent[-1] if recent else None))
+    off_at = int(limits["off_at"]) if limits else 80
+    on_at = int(limits["on_at"]) if limits else 30
+
+    lines = ["# Battery Plug Guard — daily health report", "",
+             f"Generated for {today}. Limits: start charging at {on_at}%, stop at {off_at}%. "
+             f"Days with daily stats: {len(rows)}.", ""]
+    lines += [f"## {current_label}"]
+    if current is None:
+        lines += ["- No checks recorded yet. Keep the app running; the report fills in after a few minutes."]
+    else:
+        coverage = current["coverage_seconds"]
+        share = 100 * coverage / day_seconds if current["date"] == today else 100 * coverage / 86400
+        known_pct = (100 * current["known_seconds"] / coverage) if coverage else 0.0
+        lines.append(f"- Coverage: {_span(coverage)} ({min(100, share):.0f}% of the day); "
+                     f"battery % was readable {known_pct:.0f}% of that time.")
+        if current["known_seconds"] and current["avg_percent"] is not None:
+            lines.append(f"- Battery: range {current['min_percent']}–{current['max_percent']}%, "
+                         f"average {current['avg_percent']:.0f}%.")
+            known = current["known_seconds"]
+            lines.append(f"- Band: {100 * current['in_band_seconds'] / known:.0f}% inside, "
+                         f"{100 * current['below_limit_seconds'] / known:.0f}% below, "
+                         f"{100 * current['above_limit_seconds'] / known:.0f}% above "
+                         f"({_span(current['allowed_above_seconds'])} allowed by gaming/paused/full charge).")
+        else:
+            lines.append("- Battery: no readable battery percentage yet.")
+        lines.append(f"- Charging time: {_span(current['charging_seconds'])}; "
+                     f"switches: {current['switches_on']} on / {current['switches_off']} off; "
+                     f"errors: {current['errors']}; cloud fallback: {_span(current['cloud_seconds'])}.")
+        cycle_text = f"- Cycles used: {current['cycles']:.2f} today"
+        if cycles_total is not None:
+            cycle_text += f"; {cycles_total:.2f} in total"
+            if cycles_since:
+                cycle_text += f" since {cycles_since}"
+        lines.append(cycle_text + ".")
+
+    lines += ["", "## Last 7 days"]
+    if recent:
+        coverage_hours = sum(row["coverage_seconds"] for row in recent) / 3600
+        lines.append(f"- Days with data: {len(recent)} of 7 "
+                     f"({routine['eligible_days']} had at least 1 h). Total coverage: {coverage_hours:.1f} h.")
+        if routine["band_pct"] is not None:
+            lines.append(f"- Inside band: {routine['band_pct']:.0f}% of readable time.")
+            lines.append(f"- Above limit outside allowed modes: {_span(routine['unintended_per_day'])}/day "
+                         f"({routine['above_allowed_pct']:.0f}% of above-limit time was allowed).")
+        lines.append(f"- Cycles used: {routine['cycles']:.2f} "
+                     f"({routine['cycles'] / max(1, routine['eligible_days']):.2f}/day); "
+                     f"errors: {routine['errors']}.")
+    else:
+        lines.append("- No daily stats in the last 7 days.")
+
+    lines += ["", "## Battery health"]
+    if points:
+        latest_day, latest_pct = points[-1]
+        day_word = "day" if len(points) == 1 else "days"
+        span_word = "day" if health["span_days"] == 1 else "days"
+        lines.append(f"- Readings: {len(points)} {day_word}, first {points[0][0].isoformat()} "
+                     f"({points[0][1]:.1f}%) to latest {latest_day.isoformat()} ({latest_pct:.1f}%).")
+        if health.get("latest_median") is not None and health.get("baseline_median") is not None:
+            lines.append(f"- 7-day median: {health['latest_median']:.1f}% vs starting "
+                         f"{health['baseline_median']:.1f}% "
+                         f"(change {health['change']:+.1f} points over {health['span_days']} {span_word}).")
+        if current and current.get("health_full_mwh") and current.get("health_design_mwh"):
+            lines.append(f"- Latest saved capacity: {current['health_full_mwh']:,} / "
+                         f"{current['health_design_mwh']:,} mWh.")
+    else:
+        lines.append("- No battery health readings yet.")
+    lines.append(f"- Battery effect: **{health['label']}** — {health['text']}")
+
+    lines += ["", "## Verdict",
+              f"- **Routine: {routine['label']}** — {routine['text']}",
+              f"- **Battery effect: {health['label']}** — {health['text']}",
+              "", "## Notes",
+              "Windows estimates battery health from its own charge data, so single readings can "
+              "move by several percent. This report tracks observations; it cannot prove that one "
+              "charging habit caused a capacity change. Use the 7-day median and watch the trend "
+              "over months."]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(daily_path: Path | None = None, health_path: Path | None = None,
+                 report_path: Path | None = None, today: str | None = None,
+                 day_seconds: int | None = None) -> str:
+    """Regenerate health-report.md from the saved daily and health CSVs."""
+    state = core.load_state()
+    try:
+        total = float(state.get("discharged", 0)) / 100
+    except (TypeError, ValueError):
+        total = None
+    since = state.get("cycles_since") if isinstance(state.get("cycles_since"), str) else None
+    text = build_report(
+        load_daily_rows(daily_path), load_health(health_path), today=today,
+        day_seconds=day_seconds, cycles_total=total, cycles_since=since,
+    )
+    path = report_path or REPORT_PATH
+    temporary = path.with_suffix(".md.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+    return text
+
+
 # ------------------------------------------------------------------- games ---
 class PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
@@ -485,6 +787,13 @@ class GuardEngine:
             core.save_state(self.state)
         except OSError as exc:
             self.log.warning("could not save state: %r", exc)
+        self._write_report_safely()
+
+    def _write_report_safely(self) -> None:
+        try:
+            write_report()
+        except Exception as exc:  # noqa: BLE001 - the report is informational
+            self.log.warning("could not write the health report: %r", exc)
 
     def _save_daily_state(self, now: float) -> None:
         try:
@@ -493,6 +802,11 @@ class GuardEngine:
             self._daily_saved_at = now
         except OSError as exc:
             self.log.warning("could not save daily stats: %r", exc)
+        if self._daily.get("coverage_seconds", 0) > 0:
+            try:
+                record_daily(self._daily, DAILY_HEALTH_PATH)
+            except (OSError, TypeError, ValueError) as exc:
+                self.log.warning("could not update daily-health.csv: %r", exc)
 
     def _track_daily(self, battery: dict) -> None:
         """Add the time since the last check to today's charging summary."""
@@ -767,7 +1081,7 @@ class GuardEngine:
         if not self.dry_run:
             self.state["plug_on"] = on
             self.state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            core.save_state(self.state)
+            self._save_daily_state(self._now())
 
     def _connected(self, actual: bool) -> None:
         if self.failures >= FAILURES_BEFORE_ALERT:
@@ -876,4 +1190,5 @@ class GuardEngine:
             self._roll_daily_if_needed()
             self._daily["health_full_mwh"], self._daily["health_design_mwh"] = health
             self._save_daily_state(self._now())
+            self._write_report_safely()
             self._publish(core.read_battery())

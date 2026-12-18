@@ -123,20 +123,22 @@ Sections:
 
 ### Routine (immediate)
 
-Based on days that have coverage (ignore days with < 1 hour coverage for
-the percentage):
+Based on the last 7 days with coverage (ignore days with < 1 hour
+coverage for the percentage):
 
-- **Working**: ≥ 90% of readable time inside the band, and unintended
-  time above the limit is < 30 minutes per day on average, and the app was
-  running ≥ 80% of the day.
-- **Mostly working**: ≥ 75% inside the band, or unintended above-limit
-  time < 60 minutes per day on average.
-- **Not working**: below those, or repeated plug failures when over the
-  limit.
-- **Too little data**: less than 1 hour recorded total.
+- **Working**: ≥ 90% of readable time inside the band or in an allowed
+  exception (gaming, paused limit, one-time full charge), and unintended
+  time above the limit is < 30 minutes per day on average.
+- **Mostly working**: ≥ 75% compliant, or unintended above-limit time
+  < 60 minutes per day on average.
+- **Not working**: below those.
+- **Too little data**: less than 12 hours recorded total, or battery %
+  was never readable.
 
-Gaming mode, paused limit, and one-time full charge are subtracted from
-unintended above-limit time; they are still reported separately.
+Coverage hours are always shown in the report; sleep/off gaps are not
+counted as coverage. Allowed above-limit time is still reported
+separately. Plug errors are reported but do not change the verdict by
+themselves.
 
 ### Battery effect (needs history)
 
