@@ -101,6 +101,28 @@ class AppTest(unittest.TestCase):
         self.tab.save()
         self.assertIn("IP address", self.tab.result.text())
 
+    def test_settings_outside_the_form_are_checked_before_saving(self):
+        cfg = self.saved_config()
+        cfg["log_level"] = 5  # no Settings field for this; core validation catches it
+        core.CONFIG_PATH.write_text(json.dumps(cfg), encoding="utf-8")
+        self.tab.load()
+        self.tab.save()
+        self.assertIn("log_level", self.tab.result.text())
+        self.assertEqual(self.saved_config()["log_level"], 5)
+        self.assertFalse(core.CONFIG_PATH.with_suffix(".json.tmp").exists())
+
+    def test_test_connection_handles_an_unreadable_config(self):
+        core.CONFIG_PATH.write_text("{broken", encoding="utf-8")
+        self.tab.test_connection()
+        self.assertIn("config.json", self.tab.result.text())
+        self.assertTrue(self.tab.test.isEnabled())
+        self.assertEqual(self.tab.test.text(), "Test connection")
+
+    def test_non_ascii_digits_are_not_an_ip_address(self):
+        self.tab.host.setText("192.168.1.\u00b2")
+        self.tab.test_connection()
+        self.assertIn("IP address", self.tab.result.text())
+
     def test_malformed_sections_open_as_defaults_and_are_repaired_by_save(self):
         core.CONFIG_PATH.write_text(json.dumps(
             {"plug": "oops", "battery": [], "gaming": None, "power": 5}), encoding="utf-8")

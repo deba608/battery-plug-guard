@@ -1042,7 +1042,7 @@ class SettingsTab(QWidget):
 
     def plug_problem(self) -> str | None:
         parts = self.host.text().strip().split(".")
-        if len(parts) != 4 or not all(p.isdigit() and int(p) <= 255 for p in parts):
+        if len(parts) != 4 or not all(p.isascii() and p.isdigit() and int(p) <= 255 for p in parts):
             return "Enter the plug's IP address, for example 192.168.1.50."
         if self.mac.text().strip() and len(core.normalize_mac(self.mac.text())) != 12:
             return "The MAC address needs 12 letters and numbers, or leave it empty."
@@ -1063,7 +1063,12 @@ class SettingsTab(QWidget):
         if problem:
             self.result.setText(problem)
             return
-        cfg = core.load_config(core.CONFIG_PATH)
+        try:
+            cfg = core.load_config(core.CONFIG_PATH)
+        except (OSError, ValueError) as exc:
+            self.result.setText(f"Couldn't read {core.CONFIG_PATH.name}: {exc}. "
+                                "Fix or delete it, then try again.")
+            return
         plug = {
             **_section(cfg, "plug"),
             "host": self.host.text().strip(),
@@ -1125,6 +1130,10 @@ class SettingsTab(QWidget):
             "sound": self.alert_sound.isChecked(),
             "switches": self.notify_switches.isChecked(),
         }
+        problem = core.validate_config(cfg)
+        if problem:
+            self.result.setText(problem)
+            return
         temporary = core.CONFIG_PATH.with_suffix(".json.tmp")
         try:
             cfg["plug"]["password"] = core.protect_secret(self.password.text())
