@@ -1,6 +1,6 @@
 # Daily health report — implementation plan
 
-Status: in progress (target release v2.6.0)
+Status: implemented (v2.6.0)
 
 ## Goal
 
@@ -214,12 +214,12 @@ New/updated tests:
 
 ## Acceptance criteria
 
-- [ ] Existing `battery-health.csv` unchanged and all prior tests pass.
-- [ ] A full day of engine ticks produces one `daily-health.csv` row with
+- [x] Existing `battery-health.csv` unchanged and all prior tests pass.
+- [x] A full day of engine ticks produces one `daily-health.csv` row with
       non-zero coverage and correct band times.
-- [ ] Restarting the app mid-day merges instead of overwriting.
-- [ ] `health-report.md` is generated with today's data and clear routine +
+- [x] Restarting the app mid-day merges instead of overwriting.
+- [x] `health-report.md` is generated with today's data and clear routine +
       health verdicts.
-- [ ] Health tab shows the report summary and opens the full report.
-- [ ] README explains the report and its limits.
-- [ ] Version bumped to 2.6.0 and release built.
+- [x] Health tab shows the report summary and opens the full report.
+- [x] README explains the report and its limits.
+- [x] Version bumped to 2.6.0 and release built.
