@@ -33,7 +33,7 @@ from pathlib import Path
 from plug_controller import PlugController, PlugError, normalize_mac
 from secret_store import SECRET_PREFIX, protect_secret, unprotect_secret
 
-__version__ = "2.5.0"
+__version__ = "2.5.1"
 
 IS_EXE = bool(getattr(sys, "frozen", False))
 BASE = Path(__file__).resolve().parent  # program files; a temporary folder in the .exe
