@@ -338,6 +338,26 @@ class EngineTest(unittest.TestCase):
         ge.record_health(58240, 70070)
         self.assertEqual(len(ge.HEALTH_PATH.read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_failed_health_reading_is_retried_on_the_next_check(self):
+        original = ge.read_health
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("powercfg busy")
+            return (58240, 70070)
+
+        ge.read_health = flaky
+        self.addCleanup(setattr, ge, "read_health", original)
+        asyncio.run(self.engine._refresh_health())
+        self.assertIsNone(self.engine._health)
+        asyncio.run(self.engine._refresh_health())
+        self.assertEqual(self.engine._health, (58240, 70070))
+        self.assertEqual(len(calls), 2)
+        asyncio.run(self.engine._refresh_health())
+        self.assertEqual(len(calls), 2)  # recorded once for the day
+
     def test_activity_skips_damaged_lines(self):
         self.at(80)
         with ge.ACTIVITY_PATH.open("a", encoding="utf-8") as handle:

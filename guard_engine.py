@@ -603,11 +603,13 @@ class GuardEngine:
         today = time.strftime("%Y-%m-%d")
         if self._health_day == today:
             return
-        self._health_day = today
         try:
-            self._health = await asyncio.to_thread(read_health)
-            if self._health:
-                record_health(*self._health)
-                self._publish(core.read_battery())
-        except Exception as exc:  # noqa: BLE001 - health is informational
+            health = await asyncio.to_thread(read_health)
+        except Exception as exc:  # noqa: BLE001 - health is informational; try again next check
             self.log.warning("could not read battery health: %r", exc)
+            return
+        self._health_day = today
+        self._health = health
+        if health:
+            record_health(*health)
+            self._publish(core.read_battery())
