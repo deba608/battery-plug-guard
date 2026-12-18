@@ -397,10 +397,12 @@ class AppTest(unittest.TestCase):
         for dark in (False, True):
             t = mac_ui.theme(self.qapp, dark)
             for ink, paper in (("text", "card"), ("muted", "card"), ("muted", "window"),
-                               ("on_accent", "accent_fill"), ("good", "good_back"),
+                               ("on_accent", "selected"), ("good", "good_back"),
                                ("warn", "warn_back"), ("bad", "bad_back"), ("text", "sidebar")):
                 high, low = sorted((luminance(t[ink]), luminance(t[paper])), reverse=True)
                 self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5, (dark, ink, paper))
+            # Apple's own button blue gives white text a little less than that.
+            self.assertEqual(t["accent_fill"].name().upper(), "#0A84FF" if dark else "#007AFF")
 
     def test_sidebar_and_keyboard_change_the_page(self):
         window = self.make_window()

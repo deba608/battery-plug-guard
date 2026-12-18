@@ -1751,12 +1751,12 @@ class MainWindow(MacWindow):
             lambda: self.tabs.setCurrentWidget(self.report))
         self.tabs = SidebarPages()
         for page, name, icon, colour, tip in (
-            (self.status, "Status", "battery", "#30B050", "Battery, plug and charger at a glance"),
-            (self.power, "Power", "bolt", "#F08A00", "Charger power use and cost"),
+            (self.status, "Status", "battery", "#34C759", "Battery, plug and charger at a glance"),
+            (self.power, "Power", "bolt", "#FF9500", "Charger power use and cost"),
             (self.health, "Health", "heart", "#FF2D55", "Battery health chart, cycles and report summary"),
-            (self.report, "Report", "doc", "#0A7AFF", "Daily charging and battery health report"),
+            (self.report, "Report", "doc", "#007AFF", "Daily charging and battery health report"),
             (self.activity, "Activity", "clock", "#AF52DE", "Plug switches, alerts and your changes"),
-            (self.settings, "Settings", "gear", "#7C7C82", "Limits, plug details, alerts and cost"),
+            (self.settings, "Settings", "gear", "#8E8E93", "Limits, plug details, alerts and cost"),
         ):
             self.tabs.addPage(page, name, icon, colour, tip,
                               title={"Report": "Daily health report", "Activity": "Recent activity"}.get(name, ""))

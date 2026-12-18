@@ -300,10 +300,10 @@ class Glass(QWidget):
 
     def __init__(self, tint):
         super().__init__()
-        self._tint = tint  # returns (panel colour, edge colour, plain) for the current theme
+        self._tint = tint  # returns (panel colour, edge colour, wallpaper strength) for the current theme
 
     def paintEvent(self, _event) -> None:
-        panel, edge, plain = self._tint()
+        panel, edge, strength = self._tint()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -311,13 +311,13 @@ class Glass(QWidget):
         shape.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
         painter.fillPath(shape, panel)
         screen = self.screen().geometry()
-        image = None if plain or not transparency_enabled() else Wallpaper.blurred(screen.size())
+        image = None if not strength or not transparency_enabled() else Wallpaper.blurred(screen.size())
         if image:
             place = self.mapToGlobal(QPointF(0, 0)) - QPointF(screen.topLeft())
             scale = image.width() / max(1, screen.width())
             painter.save()
             painter.setClipPath(shape)
-            painter.setOpacity(0.22)  # the panel colour stays dominant, so text stays readable
+            painter.setOpacity(strength)  # the panel colour stays dominant, so text stays readable
             painter.drawImage(QRectF(self.rect()), image,
                               QRectF(place.x() * scale, place.y() * scale,
                                      self.width() * scale, self.height() * scale))

@@ -45,26 +45,35 @@ def blend(a: QColor, b: QColor, amount: float) -> QColor:
     return QColor.fromRgbF(*(x + (y - x) * amount for x, y in zip(a.getRgbF()[:3], b.getRgbF()[:3])))
 
 
+# Apple's system colours. "accent" is controlAccentColor; "selected" is the deeper
+# selectedContentBackgroundColor that macOS uses behind the chosen row of a list or menu.
 LIGHT = {
-    "window": "#F5F5F7", "sidebar": "#E9E9ED", "card": "#FFFFFF", "field": "#FFFFFF",
-    "text": "#1D1D1F", "muted": "#66666B", "border": "#DCDCE0", "field_border": "#C9C9CE",
-    "accent": "#007AFF", "button": "#FFFFFF", "track": "#D5D5DA",
+    "window": "#F0F0F0", "sidebar": "#E6E6E6", "card": "#FFFFFF", "field": "#FFFFFF",
+    "text": "#262626", "muted": "#6B6B6B", "border": "#DEDEDE", "field_border": "#C6C6C6",
+    "accent": "#007AFF", "selected": "#0064E1", "button": "#FFFFFF", "track": "#D6D6D6",
     "good": "#15692D", "warn": "#8A5A00", "bad": "#B81D25",
 }
 DARK = {
-    "window": "#1E1E20", "sidebar": "#29292C", "card": "#2A2A2D", "field": "#1E1E20",
-    "text": "#F5F5F7", "muted": "#A7A7AD", "border": "#3B3B3F", "field_border": "#515156",
-    "accent": "#0A84FF", "button": "#3F3F43", "track": "#57575C",
+    "window": "#1E1E1E", "sidebar": "#2A2A2A", "card": "#282828", "field": "#1E1E1E",
+    "text": "#E6E6E6", "muted": "#A0A0A0", "border": "#3A3A3A", "field_border": "#4F4F4F",
+    "accent": "#0A84FF", "selected": "#0059D1", "button": "#4A4A4A", "track": "#565656",
     "good": "#30D158", "warn": "#FFB340", "bad": "#FF8078",
 }
-ACCENT_FILL = "#0071E3"  # white text stays readable on this blue
+
+
+def _face(colour: QColor, glint: float, shade: float) -> str:
+    """A button face lit from above: a thin light top edge, then a soft fall to a darker foot."""
+    top, foot = blend(colour, QColor("#FFFFFF"), glint), blend(colour, QColor("#000000"), shade)
+    return (f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {top.name()}, stop:0.07 {top.name()}, "
+            f"stop:0.1 {colour.name()}, stop:1 {foot.name()})")
 
 
 def theme(app: QApplication | None = None, dark: bool | None = None) -> dict:
     """The macOS light or dark colours, or the system's own in a contrast theme."""
     app = app or QApplication.instance()
+    forced = dark
     if app and dark is None:
-        dark = app.property("forcedDark")  # set by apply_style, so painted parts always match
+        dark = forced = app.property("forcedDark")  # set by apply_style, so painted parts always match
     if app and dark is None and high_contrast():
         palette = app.palette()
         window, text = palette.window().color(), palette.windowText().color()
@@ -72,19 +81,28 @@ def theme(app: QApplication | None = None, dark: bool | None = None) -> dict:
         t = {"window": window, "sidebar": window, "card": window, "field": base, "text": text,
              "muted": text, "border": text, "field_border": text, "accent": accent,
              "button": base, "track": base, "good": text, "warn": text, "bad": text,
-             "accent_fill": accent, "on_accent": palette.highlightedText().color(),
+             "accent_fill": accent, "selected": accent, "on_accent": palette.highlightedText().color(),
              "dark": window.lightnessF() < 0.5}
     else:
         if dark is None:
             dark = bool(app and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
         t = {name: QColor(value) for name, value in (DARK if dark else LIGHT).items()}
-        t.update(accent_fill=QColor(ACCENT_FILL), on_accent=QColor("#FFFFFF"), dark=dark)
+        t.update(accent_fill=t["accent"], on_accent=QColor("#FFFFFF"), dark=dark)
     t["hover"] = blend(t["button"], t["text"], 0.06)
     t["press"] = blend(t["button"], t["text"], 0.14)
     t["fill_hover"] = blend(t["accent_fill"], t["on_accent"], 0.08)
-    t["fill_press"] = blend(t["accent_fill"], QColor("#000000"), 0.16)
+    t["fill_press"] = blend(t["accent_fill"], QColor("#000000"), 0.2)
     t["disabled_text"] = blend(t["muted"], t["card"], 0.4)
     t["selection"] = blend(t["card"], t["accent"], 0.22)
+    plain = app is not None and forced is None and high_contrast()
+    black = QColor("#000000")
+    glint = 0.0 if plain else 0.16 if t["dark"] else 0.0
+    t["button_face"] = _face(t["button"], glint, 0.0 if plain else 0.03)
+    t["button_face_hover"] = _face(t["hover"], glint, 0.0 if plain else 0.03)
+    t["button_edge"] = blend(t["button"], black, 0.22) if t["dark"] and not plain else t["field_border"]
+    t["primary_face"] = _face(t["accent_fill"], 0.0 if plain else 0.18, 0.0 if plain else 0.06)
+    t["primary_face_hover"] = _face(t["fill_hover"], 0.0 if plain else 0.18, 0.0 if plain else 0.06)
+    t["primary_edge"] = t["accent_fill"] if plain else blend(t["accent_fill"], black, 0.16)
     for tone in ("good", "warn", "bad", "muted"):
         t[f"{tone}_back"] = blend(t["card"], t[tone], 0.14)
     return t
@@ -111,17 +129,17 @@ QLabel#badge[tone="good"] { color: %(good)s; background: %(good_back)s; }
 QLabel#badge[tone="warn"] { color: %(warn)s; background: %(warn_back)s; }
 QLabel#badge[tone="bad"] { color: %(bad)s; background: %(bad_back)s; }
 QPushButton {
-    background: %(button)s; border: 1px solid %(field_border)s; border-radius: 7px;
-    padding: 4px 13px; min-height: 18px; min-width: 52px;
+    background: %(button_face)s; border: 1px solid %(button_edge)s; border-radius: 6px;
+    padding: 3px 12px; min-height: 17px; min-width: 48px;
 }
-QPushButton:hover { background: %(hover)s; }
+QPushButton:hover { background: %(button_face_hover)s; }
 QPushButton:pressed { background: %(press)s; }
-QPushButton:focus { border: 2px solid %(accent)s; padding: 3px 12px; }
+QPushButton:focus { border: 2px solid %(accent)s; padding: 2px 11px; }
 QPushButton:disabled { color: %(disabled_text)s; background: transparent; border-color: %(border)s; }
 QPushButton#primaryButton, QPushButton:default {
-    background: %(accent_fill)s; color: %(on_accent)s; border: 1px solid %(accent_fill)s;
+    background: %(primary_face)s; color: %(on_accent)s; border: 1px solid %(primary_edge)s; font-weight: 500;
 }
-QPushButton#primaryButton:hover, QPushButton:default:hover { background: %(fill_hover)s; }
+QPushButton#primaryButton:hover, QPushButton:default:hover { background: %(primary_face_hover)s; }
 QPushButton#primaryButton:pressed, QPushButton:default:pressed { background: %(fill_press)s; }
 QPushButton#primaryButton:focus { border: 2px solid %(text)s; }
 QPushButton#primaryButton:disabled {
@@ -130,7 +148,7 @@ QPushButton#primaryButton:disabled {
 QPushButton#menuRow {
     background: transparent; border: none; border-radius: 6px; text-align: left; padding: 5px 10px;
 }
-QPushButton#menuRow:hover, QPushButton#menuRow:focus { background: %(accent_fill)s; color: %(on_accent)s; }
+QPushButton#menuRow:hover, QPushButton#menuRow:focus { background: %(selected)s; color: %(on_accent)s; }
 QPushButton#menuRow:disabled { color: %(disabled_text)s; background: transparent; }
 QLineEdit, QAbstractSpinBox, QListWidget#field {
     background: %(field)s; border: 1px solid %(field_border)s; border-radius: 6px;
@@ -155,7 +173,7 @@ QAbstractSpinBox::up-button { subcontrol-position: top right; }
 QAbstractSpinBox::down-button { subcontrol-position: bottom right; }
 QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow { image: none; width: 0; height: 0; }
 QListWidget#field::item { padding: 3px 4px; border-radius: 4px; }
-QListWidget#field::item:selected { background: %(accent_fill)s; color: %(on_accent)s; }
+QListWidget#field::item:selected { background: %(selected)s; color: %(on_accent)s; }
 QTableWidget { background: transparent; border: none; outline: none; }
 QTableWidget::item { padding: 6px 0; border-bottom: 1px solid %(border)s; }
 QTableWidget::item:selected { background: %(selection)s; color: %(text)s; }
@@ -177,7 +195,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QMenu { background: %(card)s; border: 1px solid %(field_border)s; padding: 5px; }
 QMenu#macMenu { border-radius: 9px; }
 QMenu::item { padding: 5px 22px 5px 12px; border-radius: 5px; background: transparent; }
-QMenu::item:selected { background: %(accent_fill)s; color: %(on_accent)s; }
+QMenu::item:selected { background: %(selected)s; color: %(on_accent)s; }
 QMenu::item:disabled { color: %(disabled_text)s; background: transparent; }
 QMenu::separator { height: 1px; background: %(border)s; margin: 5px 10px; }
 QToolTip { background: %(card)s; color: %(text)s; border: 1px solid %(field_border)s; padding: 4px 6px; }
@@ -213,7 +231,7 @@ def apply_style(app: QApplication, dark: bool | None = None) -> None:
         for role, name in (
             (QPalette.Window, "window"), (QPalette.WindowText, "text"), (QPalette.Base, "card"),
             (QPalette.AlternateBase, "window"), (QPalette.Text, "text"), (QPalette.Button, "button"),
-            (QPalette.ButtonText, "text"), (QPalette.Highlight, "accent_fill"),
+            (QPalette.ButtonText, "text"), (QPalette.Highlight, "selected"),
             (QPalette.HighlightedText, "on_accent"), (QPalette.Accent, "accent"),
             (QPalette.PlaceholderText, "muted"), (QPalette.ToolTipBase, "card"),
             (QPalette.ToolTipText, "text"), (QPalette.Link, "accent"), (QPalette.Mid, "track"),
@@ -255,7 +273,7 @@ class Switch(QCheckBox):
             painter.setOpacity(0.45)
         track = QRectF(0, 0, 38, 22)
         track.moveCenter(QRectF(self.rect()).center())
-        off, on = palette.color(QPalette.Mid), palette.color(QPalette.Highlight)
+        off, on = palette.color(QPalette.Mid), palette.color(QPalette.Accent)
         painter.setPen(QPen(palette.color(QPalette.WindowText), 1) if high_contrast() else Qt.NoPen)
         painter.setBrush(blend(off, on, self._slide.value))
         painter.drawRoundedRect(track, 11, 11)
@@ -492,7 +510,8 @@ class _TitleBar(QLabel):
 
 def _glass_tint() -> tuple:
     t = theme()
-    return t["sidebar"], t["border"], high_contrast()
+    # A dark wallpaper would turn a light sidebar muddy, so light mode takes only a hint of it.
+    return t["sidebar"], t["border"], 0.0 if high_contrast() else 0.2 if t["dark"] else 0.06
 
 
 class _Light(QAbstractButton):
